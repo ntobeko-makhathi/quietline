@@ -1,15 +1,41 @@
-# Quietline mobile integration checkpoint
+# Quietline Android Signal core
 
-This source drop adds two native device-storage components and the React Native integration boundary for the direct-message flow. It is intended to be integrated into a native React Native app target.
+The Java core is designed for use from Quietline's Kotlin Android layer. It
+uses libsignal 0.109.1 for signed EC and Kyber prekey bundles, session
+establishment, first-message and established-session envelopes, and
+peer identity pinning on subsequent exchanges.
 
-- Android uses a device-kept AES-GCM key in Android Keystore and an AtomicFile snapshot. The caller must use an app-private path under `Context.noBackupFilesDir`.
-- iOS uses a device-only Keychain key, AES-GCM, and atomic writes with complete file protection. The caller must create an app-private directory excluded from backup.
-- Both vaults are intended for a single serialized native writer and bounded development snapshots. Wire the native Signal store to commit the updated session, prekeys, outbox and replay cursor together. Never return state snapshots or wrapping keys from the native module to JavaScript.
-- `native-bridge.ts` requires all six real native store methods before enabling messaging. `relay-transport.ts` requires HTTPS, validates acknowledgements, and rejects unordered replay pages. Its injected native HTTP client must honor aborts and reject redirects before resending authorization. Verify that in the mobile target.
-- The local relay from checkpoint 03 listens on loopback HTTP. Mobile testing needs a separately configured HTTPS endpoint. The AppDeploy shared-key prototype uses a different contract.
+## Test on a JVM
 
-## Verification
+Use JDK 21 and the official Maven artifacts for
+`org.signal:libsignal-client:0.109.1` (Signal Maven repository) and
+`org.jetbrains.kotlin:kotlin-stdlib:2.2.20` (Maven Central).
+The JARs are external dependencies. The smoke test uses native libsignal
+on the host platform and two in-memory endpoints.
 
-Run `npm test` on Node.js 24. The tests exercise transport request shape, receipt validation, replay cursor validation above JavaScript's safe integer limit, and failure when the native module is missing.
+```sh
+./test-jvm.sh /path/to/libsignal-client-0.109.1.jar /path/to/kotlin-stdlib-2.2.20.jar
+```
 
-The Swift and Kotlin vault sources were not compiled here. Android SDK and Xcode were unavailable. The vaults are groundwork for native persistence. The libsignal Swift/Kotlin stores and module registration still need implementation. Production readiness requires physical-device tests covering locked devices, key loss, app restart, partial writes, and offline delivery.
+The smoke test checks prekey encryption, one-time prekey removal, established
+session receipt ciphertext, tamper rejection with a successful valid retry,
+and rejection of a replacement identity. The payload bytes used for receipts
+are fixtures. The native store is responsible for applying actual delivery
+and read events.
+
+## Android integration boundary
+
+Use the matching Android and Java libsignal artifacts in the app build.
+Review their AGPL licensing before distribution. A single serialized native
+executor must drive the Signal store and the Keystore-backed vault. Snapshot
+or stage the Signal store before calling the core and commit the updated
+ratchet state with the outbox entry or inbound cursor as one transaction.
+Persist and allocate fresh prekey IDs. Publish a bundle only after its private
+records commit. Bind the application message ID and receipt contents inside
+the encrypted payload, validate them before committing inbound state, and
+verify the peer's identity through a trusted channel on first contact.
+
+The included Kotlin vault is from checkpoint 04. The persisted
+SignalProtocolStore adapter, React Native module registration, Swift Signal
+core, and physical handset tests remain pending. AppDeploy remains the
+separate browser prototype.
