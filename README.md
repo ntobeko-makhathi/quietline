@@ -1,86 +1,48 @@
-# Quietline Signal interoperability checkpoint
+# Quietline Android test app
 
-The Java core is designed for use from Quietline's Kotlin Android layer. It
-uses libsignal 0.109.1 for signed EC and Kyber prekey bundles, session
-establishment, first-message and established-session envelopes, and
-peer identity pinning on subsequent exchanges.
+This React Native Android project packages the Android Signal module, the
+Keystore-backed endpoint vault, a native HTTPS client, and a single
+conversation screen. It targets a manually provisioned pair and is
+separate from the AppDeploy browser demo.
 
-## Test on a JVM
+## Build
 
-Use JDK 21, Node.js 24, and the official Maven artifacts for
-`org.signal:libsignal-client:0.109.1` (Signal Maven repository) and
-`org.jetbrains.kotlin:kotlin-stdlib:2.2.20` (Maven Central).
-The JARs are external dependencies. The smoke test uses native libsignal
-on the host platform and two in-memory endpoints.
+Use Node.js 24, JDK 21, and the Android SDK, build tools and NDK versions
+pinned in `android/build.gradle`. The Gradle wrapper and npm lockfile are
+included. Install dependencies with `npm ci`, start Metro with
+`npm start`, then run `npm run android` with the test handset connected.
+Use the debug build only for the handset test. Review libsignal's AGPL
+terms and configure proper release signing before distributing.
 
-```sh
-npm ci --prefix node
-./test-jvm.sh /path/to/libsignal-client-0.109.1.jar /path/to/kotlin-stdlib-2.2.20.jar
-```
+## Run a two-phone test
 
-The smoke test checks prekey encryption, one-time prekey removal, established
-session receipt ciphertext, tamper rejection with a successful valid retry,
-and rejection of a replacement identity. The payload bytes used for receipts
-are fixtures. The native store is responsible for applying actual delivery
-and read events.
+1. On a test relay host, generate two distinct tokens with
+   `openssl rand -hex 32` and two device UUIDs. Set the tokens in
+   `QUIETLINE_DEVICE_A` and `QUIETLINE_DEVICE_B` and run
+   `node relay/start.mjs` with Node.js 24. The process listens on loopback.
+   Put it behind HTTPS with a certificate trusted by both phones.
+   `relay/Caddyfile.example` shows the two proxied routes.
+2. Assign opposite slots. Enter each handset's UUID and the other
+   handset's peer UUID. Give each phone only its own slot token.
+   The token is held in memory and must be entered again after app restart.
+3. On the receiving handset, create a public bundle. Copy it through a
+   trusted channel and import it on the sending handset. Verify the
+   pairing material came from the intended handset. Open chat on both.
+4. Take the receiving handset offline. Send sample text, reopen both apps,
+   and reconnect the receiver. Press **Sync** to fetch the message.
+   Press **Sync** on the sender to see its delivery receipt. On the
+   receiver, enable read receipts at connection time if you want to test
+   **Mark as read**, then sync the sender again to see the result.
 
-## Persistent Android endpoint
+The prototype supports one peer per installation, 128 stored chat messages
+and 64 queued envelopes. The relay supports only the two configured slots.
+This build uses manual sync and a foreground sync trigger. Public account
+signup, native push, iOS, and production relay deployment are pending.
 
-`QuietlineEndpoint` stages each operation against a deserialized Signal store.
-It commits the ratchet with the exact queued ciphertext or with the
-authenticated inbound event and replay cursor. A failed commit discards the
-working copy. It accepts one fixed peer, one pending send, and one pending
-inbound event. Event handlers must be idempotent by UUID because a process
-can restart after handling an event and before clearing its pending record.
+## Verification
 
-`AndroidEndpointVault` connects the Java store to the existing Keystore and
-atomic-file vault. Instantiate one endpoint writer and keep all operations
-serialized. Use the matching Java and Android libsignal artifacts. Review their
-AGPL licensing before distribution.
-
-The second JVM test uses an in-memory vault to restore serialized state into
-new endpoint objects. It covers stable ciphertext, rollback when a snapshot
-write fails, message ID substitution, cursor recovery, and a ratcheted reply.
-It does not exercise Android Keystore or kill a real app process.
-
-## Shared event format
-
-The encrypted payload begins with a 16-byte UUID in network byte order,
-then a version byte set to 1, then a type byte. Type 1 is UTF-8 text
-(1–4094 bytes). Types 2 and 3 are delivered and read receipts containing
-one 16-byte target UUID. The outer UUID must match the decrypted UUID.
-Use `receiveEvent` to validate the body before committing the replay cursor.
-
-The interoperability test obtains a Java public prekey bundle, sends a
-multilingual text event from Node via the relay, reopens the Java endpoint
-in a fresh JVM, and returns a Signal-encrypted receipt to Node through the
-same relay. It tests substitution of the outer event ID. This is a local
-integration fixture. Android and iOS builds, verified React Native module
-registration, and physical-device tests are still pending.
-
-## React Native Android module
-
-Copy the Java and Kotlin sources under `src/` into the Android app module,
-and the SDK-independent TypeScript files `messaging.ts`, `native-bridge.ts`,
-and `relay-transport.ts` under the client's source directory. Use a React
-Native Android build with legacy Native Modules support and register
-`QuietlineSignalPackage()` in the application's package list. Configure the
-paired endpoint once per module lifetime with the two provisioned UUIDs,
-its local relay slot, and the read receipt preference. Exchange public
-bundles using a trusted setup channel and check the intended peer's identity.
-No signup or public bundle directory is included. The native vault supports
-one endpoint per app installation in this development slice.
-
-Pass `NativeModules.QuietlineSignal` into `connectQuietline` together with a
-native HTTPS request implementation that rejects redirects and a device token
-provider. Use `sync()` when the app is active or regains connectivity, and
-repeat while it returns `more`. The native `messages()` method returns the
-local chat view after sync. The adapter queues a delivery receipt atomically
-with the received text and cursor. Read receipts respect the configured
-preference. This development store holds up to 128 chat messages and 64
-outgoing envelopes.
-
-The Kotlin React Native registration and Android Keystore path have not been
-compiled or exercised in an Android application in this environment. JVM
-tests exercise the Java endpoint and typed chat transactions. Swift and the
-physical two-device test remain pending.
+TypeScript type checking, the Metro Android bundle, and the local relay integration test passed.
+An Android APK build was attempted. The Gradle wrapper could not download
+its distribution in the workspace, which also lacks the Android SDK.
+The Kotlin/Keystore integration and physical handset flow still need
+verification in an Android build.

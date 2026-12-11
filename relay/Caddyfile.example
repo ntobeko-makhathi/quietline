@@ -1,0 +1,5 @@
+{$QUIETLINE_RELAY_HOST} {
+    @quietline path /inbox /envelopes
+    reverse_proxy @quietline 127.0.0.1:8787
+    respond 404
+}
