@@ -1,11 +1,6 @@
 {
-  "name": "quietline-native-track",
+  "name": "quietline-mobile-integration",
   "private": true,
   "type": "module",
-  "scripts": {
-    "test": "node --test"
-  },
-  "dependencies": {
-    "@signalapp/libsignal-client": "0.109.1"
-  }
+  "scripts": { "test": "node --experimental-strip-types --test" }
 }
