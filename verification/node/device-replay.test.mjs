@@ -17,7 +17,7 @@ test('two Java endpoints recover offline delivery and receipts across processes 
   let server;
   let base;
   async function startRelay() {
-    server = createRelay(join(directory, 'relay.sqlite'), tokens);
+    server = createRelay(join(directory, 'relay.sqlite'), tokens, names);
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     base = 'http://127.0.0.1:' + server.address().port;
   }
@@ -50,7 +50,15 @@ test('two Java endpoints recover offline delivery and receipts across processes 
   const apply = (slot, row) => peer(slot, 'apply', row.seq, row.clientId, row.protocol, row.ciphertext);
   try {
     await startRelay();
-    await peer(0, 'establish', await peer(1, 'bundle'));
+    const fields = ['registrationId', 'deviceId', 'preKeyId', 'preKey', 'signedPreKeyId', 'signedPreKey',
+      'signature', 'identity', 'kyberId', 'kyberKey', 'kyberSignature'];
+    const numeric = new Set(['registrationId', 'deviceId', 'preKeyId', 'signedPreKeyId', 'kyberId']);
+    const values = (await peer(1, 'bundle')).split('\t');
+    const bundle = Object.fromEntries(fields.map((key, index) => [key, numeric.has(key) ? Number(values[index]) : values[index]]));
+    await relay(1, '/prekeys', { deviceId: names[1], bundle });
+    const published = await relay(0, '/prekeys?peer=' + names[1]);
+    assert.deepEqual(published, { deviceId: names[1], bundle });
+    await peer(0, 'establish', fields.map(key => published.bundle[key]).join('\t'));
     const content = 'An offline Signal message 🌱';
     const send = envelope(await peer(0, 'queue', content));
     const accepted = await relay(0, '/envelopes', send);

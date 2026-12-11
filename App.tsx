@@ -5,6 +5,8 @@ import {
 } from 'react-native';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import {connectQuietline} from './src/native-bridge';
+import {createPrekeyDirectory, type PublicBundle} from './src/prekeys';
+import type {RelayRequest} from './src/relay-transport';
 
 type ChatMessage = {id: string; outgoing: boolean; text: string; status: string};
 type Messaging = ReturnType<typeof connectQuietline>;
@@ -41,8 +43,9 @@ function Quietline() {
   const [receipt, setReceipt] = useState(false);
   const [client, setClient] = useState<Messaging>();
   const [setup, setSetup] = useState(true);
-  const [ownBundle, setOwnBundle] = useState('');
-  const [peerBundle, setPeerBundle] = useState('');
+  const [directory, setDirectory] = useState<ReturnType<typeof createPrekeyDirectory>>();
+  const [ownBundle, setOwnBundle] = useState<PublicBundle>();
+  const [peerBundle, setPeerBundle] = useState<PublicBundle>();
   const [draft, setDraft] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [busy, setBusy] = useState(false);
@@ -69,16 +72,18 @@ function Quietline() {
     if (!uuid.test(local.trim()) || !uuid.test(peer.trim()) || !/^[\da-f]{64}$/i.test(deviceToken)) {
       throw new Error('Enter two device UUIDs and the 64-character relay token for this slot.');
     }
-    const messaging = connectQuietline(native, relay.trim(), async () => deviceToken,
-      async (url, options) => {
+    const request: RelayRequest = async (url, options) => {
         if (options.signal.aborted) throw new Error('Relay request expired');
         const result = await https.request(url, options.headers.Authorization, options.body ?? null);
         if (options.signal.aborted) throw new Error('Relay request expired');
         return result;
-      });
+      };
+    const messaging = connectQuietline(native, relay.trim(), async () => deviceToken, request);
+    const prekeys = createPrekeyDirectory(relay.trim(), request, deviceToken);
     await native.configure(local.trim(), peer.trim(), slot, receipt);
     setToken('');
     setClient(messaging);
+    setDirectory(prekeys);
     setMessages(await native.messages());
   }
 
@@ -107,18 +112,28 @@ function Quietline() {
     {!native || !https ? <Text style={styles.notice}>The native modules are unavailable in this build.</Text> :
       setup ? <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Text style={styles.heading}>Connect two test devices</Text>
-        {client ? <>
-          <Text style={styles.body}>For a new pair, the receiving phone creates a public bundle. Share it privately and confirm the peer identity before importing it. Returning devices can open their existing chat.</Text>
-          <Action label="Create my public bundle" disabled={busy} onPress={() => void perform(async () => {
-            setOwnBundle(JSON.stringify(await native.createPublicBundle()));
+        {client && directory ? <>
+          <Text style={styles.body}>On a new pair, publish from the receiving phone. On the sending phone, fetch the peer key and compare it through a trusted channel before accepting it.</Text>
+          <Action label={ownBundle ? "Retry publishing my key" : "Publish my public key"} disabled={busy}
+            onPress={() => void perform(async () => {
+              const bundle = ownBundle ?? await native.createPublicBundle() as PublicBundle;
+              setOwnBundle(bundle);
+              await directory.publish(local.trim().toLowerCase(), bundle);
+              setNotice('Public key published.');
+            })}/>
+          {!!ownBundle && <Text selectable style={styles.bundle}>My identity key: {ownBundle.identity}</Text>}
+          <Action label="Fetch peer key" disabled={busy} onPress={() => void perform(async () => {
+            setPeerBundle(undefined);
+            setPeerBundle(await directory.lookup(peer.trim().toLowerCase()));
           })}/>
-          {!!ownBundle && <Text accessibilityLabel="Your public bundle" selectable style={styles.bundle}>{ownBundle}</Text>}
-          <Field label="Peer public bundle" value={peerBundle} setValue={setPeerBundle}/>
-          <Action label="Import peer bundle" disabled={busy || !peerBundle.trim()} onPress={() => void perform(async () => {
-            await native.establish(JSON.parse(peerBundle));
-            setPeerBundle('');
-            setNotice('Peer bundle accepted.');
-          })}/>
+          {!!peerBundle && <>
+            <Text selectable style={styles.bundle}>Peer identity key: {peerBundle.identity}</Text>
+            <Action label="Accept verified peer key" disabled={busy} onPress={() => void perform(async () => {
+              await native.establish(peerBundle);
+              setPeerBundle(undefined);
+              setNotice('Peer key accepted.');
+            })}/>
+          </>}
           <Action label="Open chat" disabled={busy} onPress={() => {setSetup(false); void perform(() => sync(client));}}/>
         </> : <>
           <Field label="HTTPS relay URL" value={relay} setValue={setRelay}/>

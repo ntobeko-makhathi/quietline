@@ -17,16 +17,18 @@ terms and configure proper release signing before distributing.
 
 1. On a test relay host, generate two distinct tokens with
    `openssl rand -hex 32` and two device UUIDs. Set the tokens in
-   `QUIETLINE_DEVICE_A` and `QUIETLINE_DEVICE_B` and run
+   `QUIETLINE_DEVICE_A` and `QUIETLINE_DEVICE_B`. Set their matching UUIDs in
+   `QUIETLINE_DEVICE_A_UUID` and `QUIETLINE_DEVICE_B_UUID`, then run
    `node relay/start.mjs` with Node.js 24. The process listens on loopback.
    Put it behind HTTPS with a certificate trusted by both phones.
-   `relay/Caddyfile.example` shows the two proxied routes.
+   `relay/Caddyfile.example` shows the proxied routes.
 2. Assign opposite slots. Enter each handset's UUID and the other
    handset's peer UUID. Give each phone only its own slot token.
    The token is held in memory and must be entered again after app restart.
-3. On the receiving handset, create a public bundle. Copy it through a
-   trusted channel and import it on the sending handset. Verify the
-   pairing material came from the intended handset. Open chat on both.
+3. On the receiving handset, select **Publish my public key**. On the
+   sending handset, select **Fetch peer key**. Compare the identity key
+   against the receiving handset through a trusted channel before selecting
+   **Accept verified peer key**. Open chat on both.
 4. Take the receiving handset offline. Send sample text, reopen both apps,
    and reconnect the receiver. Press **Sync** to fetch the message.
    Press **Sync** on the sender to see its delivery receipt. On the
@@ -76,3 +78,18 @@ With Node.js 24, JDK 21, and the official `libsignal-client:0.109.1` and
 npm ci --prefix verification/node
 ./verification/test-jvm.sh /path/to/libsignal-client-0.109.1.jar /path/to/kotlin-stdlib-2.2.20.jar
 ```
+
+## Public prekey directory
+
+Each relay token authorizes one preconfigured slot and UUID. Only that slot
+can publish its public bundle. Its sole configured peer can fetch it.
+Publishing the same bundle is idempotent. The relay rejects generation
+rollback and identity replacement. Signatures are verified by libsignal
+during session establishment. Private keys stay in the endpoint vault.
+
+The directory stores the latest published bundle, with no pool of claimable
+one-time prekeys. Fetching is repeatable for the sole peer so a lost response
+can be retried. Publish a fresh bundle after restarting the receiver if a
+new session is needed. Account signup, multidevice prekey claims, and an
+identity reset flow remain outside this test relay. The Android package still
+needs a device build.

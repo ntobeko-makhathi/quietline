@@ -6,7 +6,7 @@
     "android": "react-native run-android",
     "start": "react-native start",
     "typecheck": "tsc --noEmit",
-    "test:relay": "node --test relay/relay.test.mjs"
+    "test:relay": "node --test relay/*.test.mjs"
   },
   "dependencies": {
     "react": "19.3.0",
