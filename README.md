@@ -55,5 +55,32 @@ The interoperability test obtains a Java public prekey bundle, sends a
 multilingual text event from Node via the relay, reopens the Java endpoint
 in a fresh JVM, and returns a Signal-encrypted receipt to Node through the
 same relay. It tests substitution of the outer event ID. This is a local
-integration fixture. Android and iOS builds, React Native module
+integration fixture. Android and iOS builds, verified React Native module
 registration, and physical-device tests are still pending.
+
+## React Native Android module
+
+Copy the Java and Kotlin sources under `src/` into the Android app module,
+and the SDK-independent TypeScript files `messaging.ts`, `native-bridge.ts`,
+and `relay-transport.ts` under the client's source directory. Use a React
+Native Android build with legacy Native Modules support and register
+`QuietlineSignalPackage()` in the application's package list. Configure the
+paired endpoint once per module lifetime with the two provisioned UUIDs,
+its local relay slot, and the read receipt preference. Exchange public
+bundles using a trusted setup channel and check the intended peer's identity.
+No signup or public bundle directory is included. The native vault supports
+one endpoint per app installation in this development slice.
+
+Pass `NativeModules.QuietlineSignal` into `connectQuietline` together with a
+native HTTPS request implementation that rejects redirects and a device token
+provider. Use `sync()` when the app is active or regains connectivity, and
+repeat while it returns `more`. The native `messages()` method returns the
+local chat view after sync. The adapter queues a delivery receipt atomically
+with the received text and cursor. Read receipts respect the configured
+preference. This development store holds up to 128 chat messages and 64
+outgoing envelopes.
+
+The Kotlin React Native registration and Android Keystore path have not been
+compiled or exercised in an Android application in this environment. JVM
+tests exercise the Java endpoint and typed chat transactions. Swift and the
+physical two-device test remain pending.

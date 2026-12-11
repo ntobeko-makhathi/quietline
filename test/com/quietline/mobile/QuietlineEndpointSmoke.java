@@ -61,6 +61,29 @@ public final class QuietlineEndpointSmoke {
         var reply = bob.queue("delivered".getBytes(StandardCharsets.UTF_8));
         require(reply.envelope().protocol().equals("signal"), "Restored session did not ratchet");
         require(alice.receive(2, reply), "Restored sender could not decrypt reply");
-        System.out.println("PASS: reopened endpoints, exact retry, rollback, ID binding, and cursor recovery");
+        alice.handled(reply.id());
+        bob.accepted(reply.id());
+
+        alice.queueText("Persistent chat event");
+        var chat = alice.pending();
+        require(bob.applyChatEvent(3, chat), "Chat event did not commit");
+        bob = new QuietlineEndpoint(bv, b, a);
+        require(bob.chat().get(0).id().equals(chat.id()), "Chat text did not survive reopen");
+        var delivery = bob.pending();
+        require(delivery != null, "Delivery receipt was not committed with the message");
+        require(!bob.applyChatEvent(3, chat), "Duplicate chat applied again");
+        alice.applyChatEvent(4, delivery);
+        require(alice.chat().get(0).status().equals("delivered"), "Delivery status did not update");
+        alice.accepted(chat.id());
+        require(alice.chat().get(0).status().equals("delivered"), "Late acceptance downgraded delivery");
+        bob.accepted(delivery.id());
+        bob.queueReadReceipt(chat.id());
+        bob.queueReadReceipt(chat.id());
+        var read = bob.pending();
+        alice.applyChatEvent(5, read);
+        require(alice.chat().get(0).status().equals("read"), "Read status did not update");
+        bob.accepted(read.id());
+        require(bob.pending() == null, "Read receipt was queued twice");
+        System.out.println("PASS: reopened endpoints, exact retry, rollback, ID binding, cursor recovery, and persisted delivery/read states");
     }
 }

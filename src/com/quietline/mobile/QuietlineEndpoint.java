@@ -4,6 +4,8 @@ import java.io.*;
 import java.nio.ByteBuffer;
 import java.security.SecureRandom;
 import java.util.UUID;
+import java.util.ArrayList;
+import java.util.List;
 import org.signal.libsignal.protocol.IdentityKeyPair;
 import org.signal.libsignal.protocol.SignalProtocolAddress;
 import org.signal.libsignal.protocol.state.PreKeyBundle;
@@ -22,7 +24,10 @@ public final class QuietlineEndpoint {
         @Override public byte[] payload() { return payload.clone(); }
     }
 
-    private static final int VERSION = 1;
+    public record ChatMessage(UUID id, boolean outgoing, String text, String status) {}
+    private static final int VERSION = 2;
+    private static final int OUTBOX_LIMIT = 64;
+    private static final int CHAT_LIMIT = 128;
     private final Vault vault;
     private final SignalProtocolAddress local;
     private final SignalProtocolAddress peer;
@@ -31,7 +36,8 @@ public final class QuietlineEndpoint {
         QuietlineProtocolStore store;
         int nextPreKey = 1;
         long cursor;
-        Pending pending;
+        final List<Pending> pending = new ArrayList<>();
+        final List<ChatMessage> chat = new ArrayList<>();
         Received received;
     }
 
@@ -51,18 +57,29 @@ public final class QuietlineEndpoint {
         }
         if (stored.length > 8_388_608) throw new IOException("Endpoint snapshot too large");
         try (var in = new DataInputStream(new ByteArrayInputStream(stored))) {
-            if (in.readInt() != VERSION || !in.readUTF().equals(local.toString())
+            int version = in.readInt();
+            if ((version != 1 && version != VERSION) || !in.readUTF().equals(local.toString())
                     || !in.readUTF().equals(peer.toString())) {
                 throw new IOException("Endpoint snapshot does not belong to this pair");
             }
             state.nextPreKey = in.readInt();
             state.cursor = in.readLong();
-            if (in.readBoolean()) {
-                state.pending = new Pending(UUID.fromString(in.readUTF()),
-                        new QuietlineSignal.Ciphertext(in.readUTF(), in.readUTF()));
+            int queued = version == 1 ? (in.readBoolean() ? 1 : 0) : in.readInt();
+            if (queued < 0 || queued > OUTBOX_LIMIT) throw new IOException("Invalid outbox count");
+            for (int i = 0; i < queued; i++) {
+                state.pending.add(new Pending(UUID.fromString(in.readUTF()),
+                        new QuietlineSignal.Ciphertext(in.readUTF(), in.readUTF())));
             }
             if (in.readBoolean()) {
                 state.received = new Received(UUID.fromString(in.readUTF()), QuietlineProtocolStore.blob(in));
+            }
+            if (version == VERSION) {
+                int count = in.readInt();
+                if (count < 0 || count > CHAT_LIMIT) throw new IOException("Invalid chat count");
+                for (int i = 0; i < count; i++) {
+                    state.chat.add(new ChatMessage(UUID.fromString(in.readUTF()), in.readBoolean(),
+                            in.readUTF(), in.readUTF()));
+                }
             }
             state.store = QuietlineProtocolStore.read(in, peer);
             if (in.read() != -1) throw new IOException("Unexpected endpoint data");
@@ -78,16 +95,23 @@ public final class QuietlineEndpoint {
             out.writeUTF(peer.toString());
             out.writeInt(state.nextPreKey);
             out.writeLong(state.cursor);
-            out.writeBoolean(state.pending != null);
-            if (state.pending != null) {
-                out.writeUTF(state.pending.id().toString());
-                out.writeUTF(state.pending.envelope().protocol());
-                out.writeUTF(state.pending.envelope().ciphertext());
+            out.writeInt(state.pending.size());
+            for (Pending pending : state.pending) {
+                out.writeUTF(pending.id().toString());
+                out.writeUTF(pending.envelope().protocol());
+                out.writeUTF(pending.envelope().ciphertext());
             }
             out.writeBoolean(state.received != null);
             if (state.received != null) {
                 out.writeUTF(state.received.id().toString());
                 QuietlineProtocolStore.blob(out, state.received.payload());
+            }
+            out.writeInt(state.chat.size());
+            for (ChatMessage message : state.chat) {
+                out.writeUTF(message.id().toString());
+                out.writeBoolean(message.outgoing());
+                out.writeUTF(message.text());
+                out.writeUTF(message.status());
             }
             state.store.write(out);
         }
@@ -106,7 +130,7 @@ public final class QuietlineEndpoint {
 
     public synchronized void establish(PreKeyBundle bundle) throws Exception {
         var state = load();
-        if (state.pending != null) throw new IllegalStateException("Resolve the pending send first");
+        if (!state.pending.isEmpty()) throw new IllegalStateException("Resolve the pending send first");
         new QuietlineSignal(state.store, local).establish(peer, bundle);
         commit(state);
     }
@@ -114,36 +138,91 @@ public final class QuietlineEndpoint {
     public synchronized Pending queue(byte[] event) throws Exception {
         if (event.length == 0 || event.length > 4096) throw new IllegalArgumentException("Invalid event size");
         var state = load();
-        if (state.pending != null) throw new IllegalStateException("Resolve the pending send first");
+        if (!state.pending.isEmpty()) throw new IllegalStateException("Resolve the pending send first");
+        Pending pending = stage(state, event);
+        commit(state);
+        return pending;
+    }
+
+    private Pending stage(State state, byte[] event) throws Exception {
+        if (state.pending.size() >= OUTBOX_LIMIT) throw new IllegalStateException("Outbox is full");
         UUID id = UUID.randomUUID();
         byte[] boundEvent = ByteBuffer.allocate(16 + event.length)
                 .putLong(id.getMostSignificantBits()).putLong(id.getLeastSignificantBits()).put(event).array();
         var envelope = new QuietlineSignal(state.store, local).encrypt(peer, boundEvent);
-        state.pending = new Pending(id, envelope);
-        commit(state);
-        return state.pending;
+        Pending pending = new Pending(id, envelope);
+        state.pending.add(pending);
+        return pending;
     }
 
-    public synchronized Pending pending() throws Exception { return load().pending; }
+    public synchronized Pending pending() throws Exception {
+        var queued = load().pending;
+        return queued.isEmpty() ? null : queued.get(0);
+    }
+
+    public synchronized List<ChatMessage> chat() throws Exception { return List.copyOf(load().chat); }
+
+    public synchronized void queueText(String text) throws Exception {
+        var state = load();
+        requireChatCapacity(state);
+        var event = new QuietlineEvent(QuietlineEvent.Kind.TEXT, text, null);
+        var pending = stage(state, event.encode());
+        state.chat.add(new ChatMessage(pending.id(), true, text, "queued"));
+        commit(state);
+    }
+
+    public synchronized void queueReadReceipt(UUID id) throws Exception {
+        var state = load();
+        int index = findMessage(state, id, false);
+        if (index < 0) return;
+        var message = state.chat.get(index);
+        if (message.status().equals("read")) return;
+        stage(state, new QuietlineEvent(QuietlineEvent.Kind.READ, null, id).encode());
+        state.chat.set(index, new ChatMessage(id, false, message.text(), "read"));
+        commit(state);
+    }
+
+    private static int findMessage(State state, UUID id, boolean outgoing) {
+        for (int i = 0; i < state.chat.size(); i++) {
+            var message = state.chat.get(i);
+            if (message.id().equals(id) && message.outgoing() == outgoing) return i;
+        }
+        return -1;
+    }
+
+    private static void requireChatCapacity(State state) {
+        if (state.chat.size() >= CHAT_LIMIT) throw new IllegalStateException("Development chat is full");
+    }
     public synchronized Received received() throws Exception { return load().received; }
     public synchronized long cursor() throws Exception { return load().cursor; }
 
     public synchronized void accepted(UUID id) throws Exception {
         var state = load();
-        if (state.pending == null || !state.pending.id().equals(id)) throw new IllegalArgumentException("Unknown send");
-        state.pending = null;
+        if (state.pending.isEmpty() || !state.pending.get(0).id().equals(id)) {
+            throw new IllegalArgumentException("Unknown send");
+        }
+        state.pending.remove(0);
+        int index = findMessage(state, id, true);
+        if (index >= 0) {
+            var message = state.chat.get(index);
+            if (message.status().equals("queued")) state.chat.set(index, new ChatMessage(id, true, message.text(), "sent"));
+        }
         commit(state);
     }
 
     public synchronized boolean receive(long seq, Pending message) throws Exception {
-        return receiveInternal(seq, message, false);
+        return receiveInternal(seq, message, false, false);
     }
 
     public synchronized boolean receiveEvent(long seq, Pending message) throws Exception {
-        return receiveInternal(seq, message, true);
+        return receiveInternal(seq, message, true, false);
     }
 
-    private boolean receiveInternal(long seq, Pending message, boolean validateEvent) throws Exception {
+    public synchronized boolean applyChatEvent(long seq, Pending message) throws Exception {
+        return receiveInternal(seq, message, true, true);
+    }
+
+    private boolean receiveInternal(long seq, Pending message, boolean validateEvent, boolean materialize) throws Exception {
         if (seq <= 0) throw new IllegalArgumentException("Invalid inbox sequence");
         var state = load();
         if (seq <= state.cursor) return false;
@@ -155,8 +234,28 @@ public final class QuietlineEndpoint {
         if (!id.equals(message.id())) throw new IllegalArgumentException("Message ID authentication failed");
         byte[] event = new byte[buffer.remaining()];
         buffer.get(event);
-        if (validateEvent) QuietlineEvent.decode(event);
-        state.received = new Received(id, event);
+        if (materialize) {
+            var decoded = QuietlineEvent.decode(event);
+            if (decoded.kind() == QuietlineEvent.Kind.TEXT) {
+                if (findMessage(state, id, false) < 0) {
+                    requireChatCapacity(state);
+                    stage(state, new QuietlineEvent(QuietlineEvent.Kind.DELIVERED, null, id).encode());
+                    state.chat.add(new ChatMessage(id, false, decoded.text(), "delivered"));
+                }
+            } else {
+                int index = findMessage(state, decoded.target(), true);
+                if (index >= 0) {
+                    var sent = state.chat.get(index);
+                    if (!sent.status().equals("read")) {
+                        String status = decoded.kind() == QuietlineEvent.Kind.READ ? "read" : "delivered";
+                        state.chat.set(index, new ChatMessage(sent.id(), true, sent.text(), status));
+                    }
+                }
+            }
+        } else {
+            if (validateEvent) QuietlineEvent.decode(event);
+            state.received = new Received(id, event);
+        }
         state.cursor = seq;
         commit(state);
         return true;
