@@ -1,0 +1,11 @@
+{
+  "name": "quietline-native-track",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@signalapp/libsignal-client": "0.109.1"
+  }
+}

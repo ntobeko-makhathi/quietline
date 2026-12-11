@@ -1,4 +1,4 @@
-# Quietline Android Signal core
+# Quietline Signal interoperability checkpoint
 
 The Java core is designed for use from Quietline's Kotlin Android layer. It
 uses libsignal 0.109.1 for signed EC and Kyber prekey bundles, session
@@ -7,13 +7,14 @@ peer identity pinning on subsequent exchanges.
 
 ## Test on a JVM
 
-Use JDK 21 and the official Maven artifacts for
+Use JDK 21, Node.js 24, and the official Maven artifacts for
 `org.signal:libsignal-client:0.109.1` (Signal Maven repository) and
 `org.jetbrains.kotlin:kotlin-stdlib:2.2.20` (Maven Central).
 The JARs are external dependencies. The smoke test uses native libsignal
 on the host platform and two in-memory endpoints.
 
 ```sh
+npm ci --prefix node
 ./test-jvm.sh /path/to/libsignal-client-0.109.1.jar /path/to/kotlin-stdlib-2.2.20.jar
 ```
 
@@ -42,9 +43,17 @@ new endpoint objects. It covers stable ciphertext, rollback when a snapshot
 write fails, message ID substitution, cursor recovery, and a ratcheted reply.
 It does not exercise Android Keystore or kill a real app process.
 
-The development event frame is a 16-byte UUID followed by application bytes.
-The Node fixture uses JSON inside Signal ciphertext. The relay can carry
-either encrypted format, but endpoints need a common application event
-codec to interoperate. React Native module registration, Swift Signal
-integration, signed-in device provisioning, and physical handset tests
-remain pending. AppDeploy is the separate browser prototype.
+## Shared event format
+
+The encrypted payload begins with a 16-byte UUID in network byte order,
+then a version byte set to 1, then a type byte. Type 1 is UTF-8 text
+(1–4094 bytes). Types 2 and 3 are delivered and read receipts containing
+one 16-byte target UUID. The outer UUID must match the decrypted UUID.
+Use `receiveEvent` to validate the body before committing the replay cursor.
+
+The interoperability test obtains a Java public prekey bundle, sends a
+multilingual text event from Node via the relay, reopens the Java endpoint
+in a fresh JVM, and returns a Signal-encrypted receipt to Node through the
+same relay. It tests substitution of the outer event ID. This is a local
+integration fixture. Android and iOS builds, React Native module
+registration, and physical-device tests are still pending.

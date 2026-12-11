@@ -11,3 +11,4 @@ java tools/Compile.java -classpath "$dependencies" -d "$tmp_classes" \
 for test_class in QuietlineSignalSmoke QuietlineEndpointSmoke; do
     java -classpath "$tmp_classes:$dependencies" "com.quietline.mobile.$test_class"
 done
+QUIETLINE_TEST_CLASSPATH="$tmp_classes:$dependencies" node --test node/interop.test.mjs

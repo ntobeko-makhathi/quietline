@@ -136,6 +136,14 @@ public final class QuietlineEndpoint {
     }
 
     public synchronized boolean receive(long seq, Pending message) throws Exception {
+        return receiveInternal(seq, message, false);
+    }
+
+    public synchronized boolean receiveEvent(long seq, Pending message) throws Exception {
+        return receiveInternal(seq, message, true);
+    }
+
+    private boolean receiveInternal(long seq, Pending message, boolean validateEvent) throws Exception {
         if (seq <= 0) throw new IllegalArgumentException("Invalid inbox sequence");
         var state = load();
         if (seq <= state.cursor) return false;
@@ -147,6 +155,7 @@ public final class QuietlineEndpoint {
         if (!id.equals(message.id())) throw new IllegalArgumentException("Message ID authentication failed");
         byte[] event = new byte[buffer.remaining()];
         buffer.get(event);
+        if (validateEvent) QuietlineEvent.decode(event);
         state.received = new Received(id, event);
         state.cursor = seq;
         commit(state);
