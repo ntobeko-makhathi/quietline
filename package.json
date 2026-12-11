@@ -1,0 +1,6 @@
+{
+  "name": "quietline-native-track",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test relay.test.mjs" }
+}
