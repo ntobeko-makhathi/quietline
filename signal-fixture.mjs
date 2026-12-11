@@ -5,7 +5,7 @@ import {
   KEMKeyPair, KyberPreKeyRecord, KyberPreKeyStore, PreKeyBundle, PreKeyRecord,
   PreKeySignalMessage, PreKeyStore, PrivateKey, ProtocolAddress, SessionStore,
   SignalMessage, SignedPreKeyRecord, SignedPreKeyStore, processPreKeyBundle,
-  signalDecrypt, signalDecryptPreKey, signalEncrypt,
+  signalDecrypt, signalDecryptPreKey, signalEncrypt, PublicKey, SessionRecord,
 } from '@signalapp/libsignal-client';
 
 function required(map, key) {
@@ -14,16 +14,23 @@ function required(map, key) {
   return value;
 }
 
-export function createEndpoint() {
-  const address = ProtocolAddress.new(randomUUID(), 1);
-  const pair = IdentityKeyPair.generate();
-  const registration = randomInt(1, 16384);
-  const sessions = new Map();
-  const peers = new Map();
-  const preKeys = new Map();
-  const signedKeys = new Map();
-  const kyberKeys = new Map();
-  const usedKyber = new Set();
+const decode = value => Buffer.from(value, 'base64');
+const encode = value => Buffer.from(value).toString('base64');
+const restoreMap = (entries, Type) =>
+  new Map((entries ?? []).map(([key, value]) => [key, Type.deserialize(decode(value))]));
+const snapshotMap = map =>
+  [...map].map(([key, value]) => [key, encode(value.serialize())]);
+
+export function createEndpoint(snapshot) {
+  const address = ProtocolAddress.new(snapshot?.name ?? randomUUID(), 1);
+  const pair = snapshot ? IdentityKeyPair.deserialize(decode(snapshot.identity)) : IdentityKeyPair.generate();
+  const registration = snapshot?.registration ?? randomInt(1, 16384);
+  const sessions = restoreMap(snapshot?.sessions, SessionRecord);
+  const peers = restoreMap(snapshot?.peers, PublicKey);
+  const preKeys = restoreMap(snapshot?.preKeys, PreKeyRecord);
+  const signedKeys = restoreMap(snapshot?.signedKeys, SignedPreKeyRecord);
+  const kyberKeys = restoreMap(snapshot?.kyberKeys, KyberPreKeyRecord);
+  const usedKyber = new Set(snapshot?.usedKyber);
   const addressKey = peer => `${peer.name()}:${peer.deviceId()}`;
 
   const sessionStore = new class extends SessionStore {
@@ -68,9 +75,17 @@ export function createEndpoint() {
     }
   }();
 
-  let nextKey = 1;
+  let nextKey = snapshot?.nextKey ?? 1;
   return {
     address,
+    snapshot() {
+      return {
+        name: address.name(), identity: encode(pair.serialize()), registration, nextKey,
+        sessions: snapshotMap(sessions), peers: snapshotMap(peers),
+        preKeys: snapshotMap(preKeys), signedKeys: snapshotMap(signedKeys),
+        kyberKeys: snapshotMap(kyberKeys), usedKyber: [...usedKyber],
+      };
+    },
     createPublicBundle() {
       const id = nextKey++;
       const oneTime = PrivateKey.generate();
@@ -91,11 +106,11 @@ export function createEndpoint() {
     async establish(peer, bundle) {
       await processPreKeyBundle(bundle, peer, address, sessionStore, identityStore);
     },
-    async encrypt(peer, event) {
+    async encrypt(peer, event, clientId = randomUUID()) {
       const payload = Buffer.from(JSON.stringify(event));
       const encrypted = await signalEncrypt(payload, peer, address, sessionStore, identityStore);
       const protocol = encrypted.type() === CiphertextMessageType.PreKey ? 'prekey' : 'signal';
-      return { clientId: randomUUID(), protocol, ciphertext: Buffer.from(encrypted.serialize()).toString('base64') };
+      return { clientId, protocol, ciphertext: Buffer.from(encrypted.serialize()).toString('base64') };
     },
     async decrypt(peer, envelope) {
       const bytes = Buffer.from(envelope.ciphertext, 'base64');

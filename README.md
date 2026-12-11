@@ -18,3 +18,24 @@ Run `npm ci` and `npm test` with Node.js 24. The dependency is pinned to `@signa
 ## Next integration milestone
 
 Wire up Swift and Kotlin libsignal bridges, public prekey registration and claims, peer identity verification, and native encrypted persistence. Then send a real encrypted message while a physical phone is offline, restart both apps, and confirm ordered replay, decryption, and encrypted receipts. The production relay still needs PostgreSQL, account and device endpoint authorization, TLS, retention controls, realtime delivery hints, and abuse controls.
+
+## Persistent endpoint checkpoint
+
+`endpoint-store.mjs` implements the TypeScript mobile contract in Node. It
+keeps the identity, prekeys, ratchet state, queued ciphertext, receipts,
+and replay cursor together in one authenticated encrypted SQLite snapshot.
+It commits changes before exposing any new outbound envelope. A failed
+operation discards its working copy, and a stale writer is rejected.
+
+The storage key is supplied by the test harness. The checkpoint has no
+Keychain or Keystore integration. Keep the storage key outside the endpoint
+database. This single-snapshot store is meant for bounded development tests.
+A mobile implementation needs platform-protected wrapping keys and a
+transactional message store suitable for long histories.
+
+The persistence test closes and reopens both endpoint databases, simulates
+a lost acknowledgement after a successful relay write, and confirms that
+resending the exact ciphertext results in one received message. It also
+checks cursor recovery and encrypted delivery and read receipts. The test
+runs in Node on one machine. The React Native native bindings and physical
+device test remain separate milestones.
