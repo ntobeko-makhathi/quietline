@@ -58,3 +58,21 @@ resolve React Native's Foojay toolchain plugin in this workspace, and the
 Android SDK manager could not load its remote package manifests. No native
 APK or instrumentation execution was verified here. The CI workflow has
 not been run from this workspace.
+
+## Run the offline delivery test without an Android SDK
+
+The JVM harness compiles the same Java endpoint source used by the Android
+app. It runs separate sender and receiver processes around the local relay.
+It simulates a lost acknowledgement, restarts the relay while the receiver
+is offline, then checks exact ciphertext reuse, duplicate replay handling,
+and encrypted delivery and read states. The harness uses private temporary
+fixture files with no Keystore. It does not exercise the Kotlin module,
+Android networking, or the app UI.
+
+With Node.js 24, JDK 21, and the official `libsignal-client:0.109.1` and
+`kotlin-stdlib:2.2.20` JARs:
+
+```sh
+npm ci --prefix verification/node
+./verification/test-jvm.sh /path/to/libsignal-client-0.109.1.jar /path/to/kotlin-stdlib-2.2.20.jar
+```
