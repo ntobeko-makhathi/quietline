@@ -1,10 +1,10 @@
-# Quietline native-track checkpoint
+# Quietline Signal integration checkpoint
 
 This checkpoint exercises the transport contract for one direct conversation between two pre-provisioned development devices. It uses Node.js 24 with SQLite for local testing. It has no hosted dependencies, analytics, or ad SDKs.
 
 ## Run locally
 
-Run `node --test relay.test.mjs`. To start the relay manually, set `QUIETLINE_DEVICE_A` and `QUIETLINE_DEVICE_B` to independently generated 32-byte hex tokens (for example, use `openssl rand -hex 32` twice), then run `node start.mjs`. Keep the tokens private. The server binds to localhost. Use a fresh database for a different device pair.
+Run `npm ci` and `npm test` with Node.js 24. The dependency is pinned to `@signalapp/libsignal-client@0.109.1` (AGPL-3.0-only per package metadata). The Node binding needs a supported native environment. To start the relay manually, set `QUIETLINE_DEVICE_A` and `QUIETLINE_DEVICE_B` to independently generated 32-byte hex tokens (for example, use `openssl rand -hex 32` twice), then run `node start.mjs`. Keep the tokens private. The server binds to localhost. Use a fresh database for a different device pair.
 
 ## Transport contract
 
@@ -13,7 +13,7 @@ Run `node --test relay.test.mjs`. To start the relay manually, set `QUIETLINE_DE
 - Both endpoints require a development device bearer token. The relay derives the sender and recipient from the credential. The relay checks the wire format but cannot determine whether a base64 payload was encrypted.
 - SQLite stores sequence, sender, recipient, client message ID, protocol type, and ciphertext. This local lab retains envelopes until the database is removed.
 
-`mobile.ts` is a TypeScript orchestration contract for the React Native client. It queues sends and receipts through a native store and serializes sync calls. The native store and HTTP transport implementation are still needed. The relay test uses opaque random bytes and exercises transport behavior.
+`mobile.ts` is a TypeScript orchestration contract for the React Native client. It queues sends and receipts through a native store and serializes sync calls. The native store and HTTP transport implementation are still needed. The baseline relay test uses opaque random bytes. The Signal integration test runs two ephemeral Node endpoints around the same relay. It checks signed prekey session establishment, real ciphertext persistence across a relay restart, tamper rejection, encrypted delivery and read receipts, and rejection of a changed peer identity. Endpoint keys and ratchet state live in memory for this fixture. Restarting the relay is covered. Restarting either endpoint is outside this fixture.
 
 ## Next integration milestone
 
