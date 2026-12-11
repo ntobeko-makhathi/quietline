@@ -7,6 +7,7 @@ tmp_classes="$(mktemp -d)"
 trap 'rm -rf -- "$tmp_classes"' EXIT
 dependencies="$signal_jar:$kotlin_jar"
 java tools/Compile.java -classpath "$dependencies" -d "$tmp_classes" \
-    src/com/quietline/mobile/QuietlineSignal.java \
-    test/com/quietline/mobile/QuietlineSignalSmoke.java
-java -classpath "$tmp_classes:$dependencies" com.quietline.mobile.QuietlineSignalSmoke
+    src/com/quietline/mobile/*.java test/com/quietline/mobile/*.java
+for test_class in QuietlineSignalSmoke QuietlineEndpointSmoke; do
+    java -classpath "$tmp_classes:$dependencies" "com.quietline.mobile.$test_class"
+done

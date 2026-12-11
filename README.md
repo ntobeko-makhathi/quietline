@@ -23,19 +23,28 @@ and rejection of a replacement identity. The payload bytes used for receipts
 are fixtures. The native store is responsible for applying actual delivery
 and read events.
 
-## Android integration boundary
+## Persistent Android endpoint
 
-Use the matching Android and Java libsignal artifacts in the app build.
-Review their AGPL licensing before distribution. A single serialized native
-executor must drive the Signal store and the Keystore-backed vault. Snapshot
-or stage the Signal store before calling the core and commit the updated
-ratchet state with the outbox entry or inbound cursor as one transaction.
-Persist and allocate fresh prekey IDs. Publish a bundle only after its private
-records commit. Bind the application message ID and receipt contents inside
-the encrypted payload, validate them before committing inbound state, and
-verify the peer's identity through a trusted channel on first contact.
+`QuietlineEndpoint` stages each operation against a deserialized Signal store.
+It commits the ratchet with the exact queued ciphertext or with the
+authenticated inbound event and replay cursor. A failed commit discards the
+working copy. It accepts one fixed peer, one pending send, and one pending
+inbound event. Event handlers must be idempotent by UUID because a process
+can restart after handling an event and before clearing its pending record.
 
-The included Kotlin vault is from checkpoint 04. The persisted
-SignalProtocolStore adapter, React Native module registration, Swift Signal
-core, and physical handset tests remain pending. AppDeploy remains the
-separate browser prototype.
+`AndroidEndpointVault` connects the Java store to the existing Keystore and
+atomic-file vault. Instantiate one endpoint writer and keep all operations
+serialized. Use the matching Java and Android libsignal artifacts. Review their
+AGPL licensing before distribution.
+
+The second JVM test uses an in-memory vault to restore serialized state into
+new endpoint objects. It covers stable ciphertext, rollback when a snapshot
+write fails, message ID substitution, cursor recovery, and a ratcheted reply.
+It does not exercise Android Keystore or kill a real app process.
+
+The development event frame is a 16-byte UUID followed by application bytes.
+The Node fixture uses JSON inside Signal ciphertext. The relay can carry
+either encrypted format, but endpoints need a common application event
+codec to interoperate. React Native module registration, Swift Signal
+integration, signed-in device provisioning, and physical handset tests
+remain pending. AppDeploy is the separate browser prototype.
