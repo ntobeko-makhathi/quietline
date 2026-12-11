@@ -9,8 +9,7 @@ separate from the AppDeploy browser demo.
 
 Use Node.js 24, JDK 21, and the Android SDK, build tools and NDK versions
 pinned in `android/build.gradle`. The Gradle wrapper and npm lockfile are
-included. Install dependencies with `npm ci`, start Metro with
-`npm start`, then run `npm run android` with the test handset connected.
+included. Install dependencies with `npm ci` and run `./gradlew :app:assembleDebug` from `android/`. Install the resulting debug APK on each handset. This build bundles JavaScript into the APK.
 Use the debug build only for the handset test. Review libsignal's AGPL
 terms and configure proper release signing before distributing.
 
@@ -39,10 +38,23 @@ and 64 queued envelopes. The relay supports only the two configured slots.
 This build uses manual sync and a foreground sync trigger. Public account
 signup, native push, iOS, and production relay deployment are pending.
 
-## Verification
+## Build checks and device test
 
-TypeScript type checking, the Metro Android bundle, and the local relay integration test passed.
-An Android APK build was attempted. The Gradle wrapper could not download
-its distribution in the workspace, which also lacks the Android SDK.
-The Kotlin/Keystore integration and physical handset flow still need
-verification in an Android build.
+The GitHub Actions workflow at `.github/workflows/android-debug.yml`
+builds the bundled debug APK and the instrumentation APK. It publishes the
+files as a workflow artifact. It runs on matching pull requests or on
+manual dispatch after this source directory is placed at a repository root.
+
+On a connected Android test device, run
+`./gradlew :app:connectedDebugAndroidTest` from `android/`. The test creates
+two endpoints in one app sandbox and verifies Signal session recovery from
+Keystore-encrypted files, exact ciphertext reuse, duplicate handling, and
+the delivered-to-read transition. The separate two-phone test above verifies
+the app interface and relay between devices.
+
+TypeScript checks, Metro bundling, and the local relay test passed. Locally
+verified Gradle startup using the downloaded distribution. Gradle could not
+resolve React Native's Foojay toolchain plugin in this workspace, and the
+Android SDK manager could not load its remote package manifests. No native
+APK or instrumentation execution was verified here. The CI workflow has
+not been run from this workspace.
