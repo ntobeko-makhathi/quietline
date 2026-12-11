@@ -1,0 +1,58 @@
+[
+  {
+    "name": "Send and restore a test message",
+    "sanity": true,
+    "viewport": "desktop",
+    "covers": [
+      "room creation",
+      "client encryption",
+      "message write",
+      "history replay",
+      "realtime subscription"
+    ],
+    "description": "Verifies a saved test message survives reload.",
+    "steps": [
+      "Click New test chat",
+      "Enter Sample hello and click Send",
+      "Wait for the message to appear",
+      "Reload the same page"
+    ],
+    "expected": "Sample hello is visible after reload."
+  },
+  {
+    "name": "Share a guest invite",
+    "viewport": "mobile",
+    "covers": [
+      "invite link",
+      "guest role",
+      "history read",
+      "subscription cleanup"
+    ],
+    "description": "Checks mobile invite and guest role.",
+    "steps": [
+      "Click New test chat",
+      "Click Invite link",
+      "Copy the invite input URL and navigate to it"
+    ],
+    "expected": "The chat opens as Guest and the composer remains usable."
+  },
+  {
+    "name": "Exchange delivery and read receipts",
+    "viewport": "desktop",
+    "covers": [
+      "realtime update",
+      "encrypted receipts",
+      "delivery and read states",
+      "unsubscribe on navigation"
+    ],
+    "description": "Verifies the two-party receipt flow.",
+    "steps": [
+      "Start a new test chat and reveal the invite",
+      "Open the guest invite in a second tab",
+      "Send a test message from the host",
+      "In the guest tab select Confirm delivery then Mark as read",
+      "Return to the host tab"
+    ],
+    "expected": "The host message shows Read."
+  }
+]
