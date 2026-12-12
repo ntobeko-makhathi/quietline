@@ -18,14 +18,12 @@ export class RelayResponseError extends Error {
 }
 
 export type RelayRequest = (url: string, options: {
-  headers: Record<string, string>;
   body?: string;
   signal: AbortSignal;
 }) => Promise<{ status: number; body: string }>;
 
 export function createRelayTransport(
   origin: string,
-  token: () => Promise<string>,
   // Mobile integration must provide a native transport that disables redirects.
   request: RelayRequest,
 ): Relay {
@@ -36,13 +34,10 @@ export function createRelayTransport(
   const base = url.href.replace(/\/$/, '');
 
   async function call(path: string, body?: Outbound | { cursor: string }) {
-    const bearer = await token();
-    if (!bearer) throw new Error('Device authentication required');
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12000);
     try {
       const response = await request(base + path, {
-        headers: { Authorization: 'Bearer ' + bearer, 'Content-Type': 'application/json' },
         body: body ? JSON.stringify(body) : undefined,
         signal: controller.signal,
       });

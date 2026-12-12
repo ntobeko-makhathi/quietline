@@ -11,9 +11,19 @@ import {createForegroundSync, type SyncStatus} from './src/foreground-sync';
 
 type ChatMessage = {id: string; outgoing: boolean; text: string; status: string};
 type Messaging = ReturnType<typeof connectQuietline>;
+type RelayProfile = {
+  origin: string; local: string; peer: string; slot: 1 | 2;
+  readReceipts: boolean; chatOpened: boolean;
+};
 const colors = {paper: '#f7f5eb', panel: '#fffdf5', ink: '#243d33', muted: '#52665a', green: '#dce8d6'};
 const native = NativeModules.QuietlineSignal;
 const https = NativeModules.QuietlineHttps;
+const nativeRequest: RelayRequest = async (url, options) => {
+  if (options.signal.aborted) throw new Error('Relay request expired');
+  const result = await https.request(url, options.body ?? null);
+  if (options.signal.aborted) throw new Error('Relay request expired');
+  return result;
+};
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
 function Action({label, onPress, disabled = false}: {
@@ -44,6 +54,7 @@ function Quietline() {
   const [receipt, setReceipt] = useState(false);
   const [client, setClient] = useState<Messaging>();
   const [setup, setSetup] = useState(true);
+  const [restoring, setRestoring] = useState(true);
   const [directory, setDirectory] = useState<ReturnType<typeof createPrekeyDirectory>>();
   const [ownBundle, setOwnBundle] = useState<PublicBundle>();
   const [peerBundle, setPeerBundle] = useState<PublicBundle>();
@@ -76,20 +87,45 @@ function Quietline() {
     if (!uuid.test(local.trim()) || !uuid.test(peer.trim()) || !/^[\da-f]{64}$/i.test(deviceToken)) {
       throw new Error('Enter two device UUIDs and the 64-character relay token for this slot.');
     }
-    const request: RelayRequest = async (url, options) => {
-        if (options.signal.aborted) throw new Error('Relay request expired');
-        const result = await https.request(url, options.headers.Authorization, options.body ?? null);
-        if (options.signal.aborted) throw new Error('Relay request expired');
-        return result;
-      };
-    const messaging = connectQuietline(native, relay.trim(), async () => deviceToken, request);
-    const prekeys = createPrekeyDirectory(relay.trim(), request, deviceToken);
     await native.configure(local.trim(), peer.trim(), slot, receipt);
+    const profile: RelayProfile = await https.saveProfile(
+      relay.trim(), deviceToken, local.trim(), peer.trim(), slot, receipt,
+    );
     setToken('');
-    setClient(messaging);
-    setDirectory(prekeys);
-    setMessages(await native.messages());
+    applyProfile(profile, await native.messages());
   }
+
+  function applyProfile(profile: RelayProfile, history: ChatMessage[]) {
+    setRelay(profile.origin);
+    setLocal(profile.local);
+    setPeer(profile.peer);
+    setSlot(profile.slot);
+    setReceipt(profile.readReceipts);
+    setClient(connectQuietline(native, profile.origin, nativeRequest));
+    setDirectory(createPrekeyDirectory(profile.origin, nativeRequest));
+    setSetup(!profile.chatOpened);
+    setMessages(history);
+  }
+
+  useEffect(() => {
+    if (!native || !https) return;
+    let mounted = true;
+    async function restore() {
+      try {
+        const profile: RelayProfile | null = await https.restoreProfile();
+        if (!profile || !mounted) return;
+        await native.configure(profile.local, profile.peer, profile.slot, profile.readReceipts);
+        const history = await native.messages();
+        if (mounted) applyProfile(profile, history);
+      } catch {
+        if (mounted) setNotice('Quietline could not restore the saved pairing on this device.');
+      } finally {
+        if (mounted) setRestoring(false);
+      }
+    }
+    void restore();
+    return () => { mounted = false; };
+  }, []);
 
   useEffect(() => {
     if (!client || setup) return;
@@ -120,6 +156,7 @@ function Quietline() {
   return <SafeAreaView style={styles.screen}>
     <View style={styles.header}><Text style={styles.title}>Quietline</Text><Text style={styles.label}>Android test build</Text></View>
     {!native || !https ? <Text style={styles.notice}>The native modules are unavailable in this build.</Text> :
+      restoring ? <Text style={styles.notice}>Restoring this device…</Text> :
       setup ? <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Text style={styles.heading}>Connect two test devices</Text>
         {client && directory ? <>
@@ -144,7 +181,7 @@ function Quietline() {
               setNotice('Peer key accepted.');
             })}/>
           </>}
-          <Action label="Open chat" disabled={busy} onPress={() => setSetup(false)}/>
+          <Action label="Open chat" disabled={busy} onPress={() => void perform(async () => {await https.markChatOpened(); setSetup(false);})}/>
         </> : <>
           <Field label="HTTPS relay URL" value={relay} setValue={setRelay}/>
           <Field label="This device UUID" value={local} setValue={setLocal}/>

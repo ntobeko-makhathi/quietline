@@ -14,7 +14,7 @@ export type PublicBundle = {
   kyberSignature: string;
 };
 
-export function createPrekeyDirectory(origin: string, request: RelayRequest, token: string) {
+export function createPrekeyDirectory(origin: string, request: RelayRequest) {
   const url = new URL(origin);
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
     throw new Error('Configure a clean HTTPS relay URL.');
@@ -26,7 +26,6 @@ export function createPrekeyDirectory(origin: string, request: RelayRequest, tok
     const timeout = setTimeout(() => controller.abort(), 12000);
     try {
       const response = await request(base + '/prekeys' + query, {
-        headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'},
         body: body && JSON.stringify(body),
         signal: controller.signal,
       });

@@ -19,6 +19,7 @@ import java.util.concurrent.RejectedExecutionException
 class QuietlineSignalModule(context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
     private val worker = Executors.newSingleThreadExecutor()
     private var endpoint: QuietlineEndpoint? = null
+    private var configuredPair: Triple<String, String, Int>? = null
     private var peerSlot: Int? = null
     private var readReceipts = false
 
@@ -51,14 +52,16 @@ class QuietlineSignalModule(context: ReactApplicationContext) : ReactContextBase
     @ReactMethod
     fun configure(localId: String, peerId: String, localSlot: Int, readEnabled: Boolean, promise: Promise) =
         run(promise) {
-            require(endpoint == null)
             require(localSlot == 1 || localSlot == 2)
             val local = SignalProtocolAddress(UUID.fromString(localId).toString(), 1)
             val peer = SignalProtocolAddress(UUID.fromString(peerId).toString(), 1)
             require(local != peer)
+            val pair = Triple(local.name, peer.name, localSlot)
+            require(configuredPair == null || configuredPair == pair)
             val configured = QuietlineEndpoint(AndroidEndpointVault(reactApplicationContext), local, peer)
             configured.cursor() // Verify that any saved state belongs to this pair.
             endpoint = configured
+            configuredPair = pair
             peerSlot = 3 - localSlot
             readReceipts = readEnabled
             null

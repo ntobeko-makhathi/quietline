@@ -15,11 +15,10 @@ function isNativeStore(value: unknown): value is NativeStore {
 export function connectQuietline(
   signalModule: unknown,
   relayUrl: string,
-  deviceToken: () => Promise<string>,
   nativeRequest: RelayRequest,
 ) {
   if (!isNativeStore(signalModule)) {
     throw new Error('Quietline requires the complete native Signal module');
   }
-  return createMessaging(signalModule, createRelayTransport(relayUrl, deviceToken, nativeRequest));
+  return createMessaging(signalModule, createRelayTransport(relayUrl, nativeRequest));
 }

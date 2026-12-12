@@ -24,7 +24,9 @@ terms and configure proper release signing before distributing.
    `relay/Caddyfile.example` shows the proxied routes.
 2. Assign opposite slots. Enter each handset's UUID and the other
    handset's peer UUID. Give each phone only its own slot token.
-   The token is held in memory and must be entered again after app restart.
+   After setup the native app stores the token and pairing settings in a
+   Keystore-protected, backup-excluded file. The relay URL must be a root
+   HTTPS origin. The saved chat reopens after an app restart.
 3. On the receiving handset, select **Publish my public key**. On the
    sending handset, select **Fetch peer key**. Compare the identity key
    against the receiving handset through a trusted channel before selecting
@@ -123,3 +125,15 @@ Backgrounding stops new scheduled polls. A running sync pass may finish.
 There is no background push service. An acknowledged mailbox cursor is
 sent again after restart or an interrupted acknowledgement, and skipped
 on idle polls once the current process has confirmed it.
+
+## Restoring a pairing
+
+JavaScript handles initial token entry. After configuration, the native
+HTTPS module reads the token from its encrypted profile and adds it only
+to requests for the configured origin and expected relay paths. Restoring
+a profile returns the origin, device IDs, slot, and preferences to React
+Native. The token stays in the native module. Redirect following is disabled.
+
+The JVM origin test verifies that an alternate host, port, scheme, embedded
+credentials, and unapproved paths are rejected. Native persistence still
+requires Android-device verification.

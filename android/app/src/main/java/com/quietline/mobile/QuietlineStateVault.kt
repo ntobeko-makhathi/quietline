@@ -14,10 +14,13 @@ import javax.crypto.spec.GCMParameterSpec
  * Called from the native Signal store, on its single serialized executor.
  * Keep the file in Context.noBackupFilesDir. No key enters React Native JS.
  */
-internal class QuietlineStateVault(private val file: File) {
+internal class QuietlineStateVault(
+    private val file: File,
+    private val alias: String = "quietline.state.v1",
+    domain: String = "Quietline Android state v1",
+) {
     private val snapshot = AtomicFile(file)
-    private val alias = "quietline.state.v1"
-    private val aad = "Quietline Android state v1".toByteArray(Charsets.UTF_8)
+    private val aad = domain.toByteArray(Charsets.UTF_8)
 
     private fun key(create: Boolean): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
