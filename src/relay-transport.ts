@@ -11,6 +11,12 @@ function validInbound(row: Inbound): boolean {
     typeof row.ciphertext === 'string' && row.ciphertext.length > 0 && row.ciphertext.length <= 22000;
 }
 
+export class RelayResponseError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+  }
+}
+
 export type RelayRequest = (url: string, options: {
   headers: Record<string, string>;
   body?: string;
@@ -41,9 +47,9 @@ export function createRelayTransport(
         signal: controller.signal,
       });
       if (response.status === 409 && (path.startsWith('/inbox?') || path === '/inbox/ack')) {
-        throw new Error('This device’s saved inbox cursor does not match the relay.');
+        throw new RelayResponseError(409, 'This device’s saved inbox cursor does not match the relay.');
       }
-      if (response.status < 200 || response.status >= 300) throw new Error('Relay request failed (' + response.status + ')');
+      if (response.status < 200 || response.status >= 300) throw new RelayResponseError(response.status, 'Relay request failed (' + response.status + ').');
       return JSON.parse(response.body);
     } finally {
       clearTimeout(timeout);

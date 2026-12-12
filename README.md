@@ -30,14 +30,13 @@ terms and configure proper release signing before distributing.
    against the receiving handset through a trusted channel before selecting
    **Accept verified peer key**. Open chat on both.
 4. Take the receiving handset offline. Send sample text, reopen both apps,
-   and reconnect the receiver. Press **Sync** to fetch the message.
-   Press **Sync** on the sender to see its delivery receipt. On the
-   receiver, enable read receipts at connection time if you want to test
-   **Mark as read**, then sync the sender again to see the result.
+   and reconnect the receiver. Leave both chats in the foreground to
+   see delivery sync automatically, or use **Sync** to check immediately.
+   To test **Mark as read**, enable read receipts at connection time.
 
 The prototype supports one peer per installation, 128 stored chat messages
 and 64 queued envelopes. The relay supports only the two configured slots.
-This build uses manual sync and a foreground sync trigger. Public account
+This build syncs while the chat is open and the app is in the foreground. Public account
 signup, native push, iOS, and production relay deployment are pending.
 
 ## Build checks and device test
@@ -111,3 +110,16 @@ conflict rather than silently skipping history. This relay assumes one
 durable endpoint per slot. History transfer and recovery after local state
 loss need a separate design. Run `npm run test:client` for the commit and
 acknowledgement ordering test.
+
+## Foreground retry behavior
+
+The chat checks the relay immediately on foreground entry and after
+local sends or read receipts. An idle chat checks every eight seconds.
+Transient failures retry with backoff from two to thirty seconds.
+Authorization and cursor conflicts pause automatic retries and display the
+relay error. Sync can also be requested manually.
+
+Backgrounding stops new scheduled polls. A running sync pass may finish.
+There is no background push service. An acknowledged mailbox cursor is
+sent again after restart or an interrupted acknowledgement, and skipped
+on idle polls once the current process has confirmed it.

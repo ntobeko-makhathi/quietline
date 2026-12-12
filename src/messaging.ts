@@ -26,6 +26,13 @@ export interface Relay {
 }
 
 export function createMessaging(store: NativeStore, relay: Relay) {
+  let acknowledged = '0';
+  async function acknowledge(cursor: string) {
+    if (cursor === acknowledged) return;
+    await relay.acknowledgeInbox(cursor);
+    acknowledged = cursor;
+  }
+
   let queue: Promise<unknown> = Promise.resolve();
 
   function serialize<T>(job: () => Promise<T>): Promise<T> {
@@ -55,13 +62,13 @@ export function createMessaging(store: NativeStore, relay: Relay) {
         }
 
         const before = await store.inboxCursor();
-        if (before !== '0') await relay.acknowledgeInbox(before);
+        await acknowledge(before);
 
         // Reserve space for automatic delivery receipts before processing a page.
         if (await flush()) return { more: true };
         const page = await relay.inbox(before);
         for (const envelope of page.entries) await store.applyInbound(envelope);
-        if (page.entries.length) await relay.acknowledgeInbox(await store.inboxCursor());
+        if (page.entries.length) await acknowledge(await store.inboxCursor());
         const pending = await flush();
         return { more: page.hasMore || pending };
       });

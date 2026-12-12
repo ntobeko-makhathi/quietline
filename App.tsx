@@ -6,7 +6,8 @@ import {
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import {connectQuietline} from './src/native-bridge';
 import {createPrekeyDirectory, type PublicBundle} from './src/prekeys';
-import type {RelayRequest} from './src/relay-transport';
+import {RelayResponseError, type RelayRequest} from './src/relay-transport';
+import {createForegroundSync, type SyncStatus} from './src/foreground-sync';
 
 type ChatMessage = {id: string; outgoing: boolean; text: string; status: string};
 type Messaging = ReturnType<typeof connectQuietline>;
@@ -51,6 +52,9 @@ function Quietline() {
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
   const [notice, setNotice] = useState('');
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>();
+  const [syncDetail, setSyncDetail] = useState('');
+  const syncController = useRef<ReturnType<typeof createForegroundSync> | null>(null);
 
   async function perform(job: () => Promise<void>) {
     if (running.current) return;
@@ -87,24 +91,30 @@ function Quietline() {
     setMessages(await native.messages());
   }
 
-  async function sync(messaging: Messaging) {
-    try {
-      for (let page = 0; page < 8; page++) {
-        const result = await messaging.sync();
-        if (!result.more) return;
-      }
-      setNotice('More events are pending. Sync again to continue.');
-    } finally {
-      setMessages(await native.messages());
-    }
-  }
-
   useEffect(() => {
     if (!client || setup) return;
-    const observer = AppState.addEventListener('change', state => {
-      if (state === 'active') void perform(() => sync(client));
-    });
-    return () => observer.remove();
+    let mounted = true;
+    const controller = createForegroundSync(async () => {
+      try {
+        return await client.sync();
+      } finally {
+        const refreshed = await native.messages();
+        if (mounted) setMessages(refreshed);
+      }
+    }, (status, error) => {
+      setSyncStatus(status);
+      setSyncDetail(error instanceof Error ? error.message : '');
+    }, error => error instanceof RelayResponseError
+      && error.status >= 400 && error.status < 500 && ![408, 425, 429].includes(error.status));
+    syncController.current = controller;
+    controller.setActive((AppState.currentState ?? 'active') === 'active');
+    const observer = AppState.addEventListener('change', state => controller.setActive(state === 'active'));
+    return () => {
+      mounted = false;
+      syncController.current = null;
+      observer.remove();
+      controller.close();
+    };
   }, [client, setup]);
 
   return <SafeAreaView style={styles.screen}>
@@ -134,7 +144,7 @@ function Quietline() {
               setNotice('Peer key accepted.');
             })}/>
           </>}
-          <Action label="Open chat" disabled={busy} onPress={() => {setSetup(false); void perform(() => sync(client));}}/>
+          <Action label="Open chat" disabled={busy} onPress={() => setSetup(false)}/>
         </> : <>
           <Field label="HTTPS relay URL" value={relay} setValue={setRelay}/>
           <Field label="This device UUID" value={local} setValue={setLocal}/>
@@ -156,16 +166,18 @@ function Quietline() {
             <Text style={styles.body}>{item.text}</Text>
             {item.outgoing && <Text style={styles.label}>{item.status}</Text>}
             {!item.outgoing && receipt && item.status !== 'read' && <Action label="Mark as read" disabled={busy}
-              onPress={() => void perform(async () => {await client.markRead(item.id); await sync(client);})}/>}
+              onPress={() => void perform(async () => {await client.markRead(item.id); setMessages(await native.messages()); syncController.current?.request();})}/>}
           </View>}/>
         {!!notice && <Text accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>}
+        {syncStatus === 'retrying' && <Text accessibilityLiveRegion="polite" style={styles.notice}>Sync will retry. Queued messages stay on this device.</Text>}
+        {syncStatus === 'blocked' && <Text accessibilityLiveRegion="polite" style={styles.notice}>{syncDetail}</Text>}
         <View style={styles.composer}>
           <TextInput accessibilityLabel="Message" placeholder="Write a test message…" value={draft}
             maxLength={1000} onChangeText={setDraft} style={[styles.input, styles.grow]}/>
           <Action label="Send" disabled={!draft.trim() || busy} onPress={() => void perform(async () => {
-            await client.sendText(draft.trim()); setDraft(''); await sync(client);
+            await client.sendText(draft.trim()); setDraft(''); setMessages(await native.messages()); syncController.current?.request();
           })}/>
-          <Action label="Sync" disabled={busy} onPress={() => void perform(() => sync(client))}/>
+          <Action label="Sync" disabled={busy} onPress={() => syncController.current?.request()}/>
         </View>
       </>}
   </SafeAreaView>;
