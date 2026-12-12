@@ -226,9 +226,23 @@ multi-page offline replay, membership isolation, retry receipts after
 reopening, and rollback on routing failure. They do not test TCP pool
 behavior or concurrent connections to a separate PostgreSQL server.
 
-The Android debug app still uses the SQLite relay. Wiring the PostgreSQL
-store into authenticated HTTP routes, migrating existing relay data, and
-testing concurrent app servers against a live PostgreSQL instance are
-separate milestones. Apply the SQL schema as a migration before serving
-requests, then use a restricted runtime database role. Only a trusted
-provisioning path should call `createConversation`.
+### Enable PostgreSQL delivery in the relay
+
+Install the PostgreSQL dependencies with `npm ci --omit=dev --prefix relay/postgres`.
+Apply `relay/postgres/schema.sql` to your PostgreSQL database as a migration.
+Set `QUIETLINE_PG_URL` to the connection string, `QUIETLINE_PG_CONVERSATION`
+to a stable conversation UUID, and the two configured device UUIDs. Start
+`node relay/start.mjs` with a fresh path in `QUIETLINE_DB`. Startup
+provisions the conversation and rejects a changed slot mapping. Keep both
+database identities stable across restarts.
+
+Android keeps the same authenticated send, inbox, and acknowledgement
+routes and slot numbers. SQLite continues to hold enrollment and public
+prekey data in this mode, and typing remains process-local. Use a single
+HTTP relay instance for now. Existing SQLite mailboxes require an explicit
+migration before switching. The relay blocks backend changes on a bound
+SQLite file to avoid silently losing replay state.
+
+The HTTP contract test uses embedded PostgreSQL. Live server connections,
+multi-instance authentication and typing, and production deployment are
+still pending.

@@ -31,5 +31,27 @@ const enrollment = secret ? {
   deliver,
 } : undefined;
 
-const server = createRelay(process.env.QUIETLINE_DB ?? 'quietline.sqlite', tokens, ids.some(Boolean) ? ids : undefined, enrollment);
-server.listen(8787, '127.0.0.1', () => console.log('Quietline relay listening on http://127.0.0.1:8787'));
+const connectionString = process.env.QUIETLINE_PG_URL;
+const conversationId = process.env.QUIETLINE_PG_CONVERSATION;
+if (Boolean(connectionString) !== Boolean(conversationId)) {
+  throw new Error('Set both QUIETLINE_PG_URL and QUIETLINE_PG_CONVERSATION to enable PostgreSQL delivery.');
+}
+
+let postgres;
+try {
+  if (connectionString) {
+    const { openPostgresDelivery } = await import('./postgres/node-pg.mjs');
+    postgres = openPostgresDelivery({connectionString, connectionTimeoutMillis: 5000, statement_timeout: 10000});
+    await postgres.delivery.createConversation(conversationId, ...ids);
+  }
+  const server = createRelay(process.env.QUIETLINE_DB ?? 'quietline.sqlite', tokens,
+    ids.some(Boolean) ? ids : undefined, enrollment, Date.now,
+    postgres && {conversationId, delivery: postgres.delivery});
+  server.on('close', () => { void postgres?.close(); });
+  server.listen(8787, '127.0.0.1', () => console.log('Quietline relay listening on http://127.0.0.1:8787'));
+  process.once('SIGTERM', () => server.close());
+  process.once('SIGINT', () => server.close());
+} catch (error) {
+  await postgres?.close();
+  throw error;
+}

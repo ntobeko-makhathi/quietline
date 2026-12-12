@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { createEnrollment } from './enrollment.mjs';
+import { DeliveryError } from './postgres/delivery.mjs';
 
 const digest = token => createHash('sha256').update(token).digest('hex');
 const validCursor = value => typeof value === 'string' && /^(0|[1-9][0-9]{0,18})$/.test(value)
@@ -24,7 +25,7 @@ function publicBundle(value) {
   return Object.fromEntries([...numericFields, ...publicFields].map(key => [key, value[key]]));
 }
 
-export function createRelay(path, tokens, deviceIds, enrollmentOptions, clock = Date.now) {
+export function createRelay(path, tokens, deviceIds, enrollmentOptions, clock = Date.now, deliveryBackend) {
   const typingUntil = [0, 0, 0];
   const typingTtl = 7000;
   if (!enrollmentOptions && (tokens.length !== 2 || tokens[0] === tokens[1]
@@ -36,6 +37,9 @@ export function createRelay(path, tokens, deviceIds, enrollmentOptions, clock = 
     throw new Error('Configure two distinct device UUIDs.');
   }
   const identities = deviceIds?.map(id => id.toLowerCase());
+  if (deliveryBackend && (!identities || !uuid.test(deliveryBackend.conversationId))) {
+    throw new Error('PostgreSQL delivery requires paired UUIDs and a conversation UUID');
+  }
   const devices = new Map(enrollmentOptions ? [] : tokens.map((token, index) => [digest(token), index + 1]));
   const db = new DatabaseSync(path);
   db.exec(`
@@ -47,6 +51,10 @@ export function createRelay(path, tokens, deviceIds, enrollmentOptions, clock = 
       generation INTEGER NOT NULL,
       identity_key TEXT NOT NULL,
       bundle TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS relay_delivery_mode (
+      singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+      mode TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS mailbox_cursors (
       recipient INTEGER PRIMARY KEY,
@@ -103,6 +111,28 @@ export function createRelay(path, tokens, deviceIds, enrollmentOptions, clock = 
       db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  try {
+    transaction(() => {
+      const mode = deliveryBackend
+        ? 'postgres:' + [deliveryBackend.conversationId.toLowerCase(), ...identities].join(':')
+        : 'sqlite';
+      const saved = db.prepare('SELECT mode FROM relay_delivery_mode WHERE singleton = 1').get();
+      if (saved && saved.mode !== mode) throw new Error('Delivery backend differs from this relay database');
+      if (!saved) {
+        if (deliveryBackend && db.prepare(`
+          SELECT 1 FROM envelopes UNION ALL SELECT 1 FROM send_receipts
+          UNION ALL SELECT 1 FROM mailbox_cursors LIMIT 1
+        `).get()) {
+          throw new Error('Existing SQLite mailbox requires an explicit migration');
+        }
+        db.prepare('INSERT INTO relay_delivery_mode VALUES (1, ?)').run(mode);
+      }
+    });
+  } catch (error) {
+    db.close();
+    throw error;
   }
 
   const enrollment = enrollmentOptions && createEnrollment(db, transaction, identities, enrollmentOptions);
@@ -163,6 +193,17 @@ export function createRelay(path, tokens, deviceIds, enrollmentOptions, clock = 
         if (!validCursor(after)) {
           return reply(400, { error: 'Invalid cursor' });
         }
+        if (deliveryBackend) {
+          const page = await deliveryBackend.delivery.inbox(deliveryBackend.conversationId, identities[sender - 1], after);
+          const entries = page.entries.map(({senderDevice, ...entry}) => {
+            const slot = identities.indexOf(senderDevice) + 1;
+            if (slot !== 3 - sender) throw new Error('Unexpected PostgreSQL sender');
+            return {...entry, sender: slot};
+          });
+          return reply(200, {...page, entries,
+            typingMs: Math.max(0, Math.min(typingTtl, typingUntil[3 - sender] - clock())),
+          });
+        }
         const floor = mailbox.get(sender)?.seq ?? '0';
         if (BigInt(after) < BigInt(floor)) {
           return reply(409, { error: 'Device history is older than the acknowledged mailbox' });
@@ -217,6 +258,11 @@ export function createRelay(path, tokens, deviceIds, enrollmentOptions, clock = 
         if (!validCursor(body?.cursor) || Object.keys(body).length !== 1) {
           return reply(400, { error: 'Invalid acknowledgement cursor' });
         }
+        if (deliveryBackend) {
+          return reply(200, await deliveryBackend.delivery.acknowledge(
+            deliveryBackend.conversationId, identities[sender - 1], body.cursor,
+          ));
+        }
         const cursor = acknowledge(sender, body.cursor);
         if (cursor === null) return reply(409, { error: 'Cursor is outside this mailbox' });
         return reply(200, { cursor });
@@ -245,10 +291,16 @@ export function createRelay(path, tokens, deviceIds, enrollmentOptions, clock = 
         || Buffer.from(ciphertext, 'base64').toString('base64') !== ciphertext) {
         return reply(400, { error: 'Invalid envelope' });
       }
+      if (deliveryBackend) {
+        return reply(200, await deliveryBackend.delivery.send(deliveryBackend.conversationId, identities[sender - 1], {
+          clientId, protocol, ciphertext,
+        }));
+      }
       const seq = acceptEnvelope(sender, clientId.toLowerCase(), protocol, ciphertext);
       if (seq === null) return reply(409, { error: 'Message ID already used for a different envelope' });
       return reply(200, { seq });
-    } catch {
+    } catch (error) {
+      if (error instanceof DeliveryError) return reply(error.status, { error: error.message });
       return reply(500, { error: 'Relay unavailable' });
     }
   });

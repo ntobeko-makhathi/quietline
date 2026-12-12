@@ -61,7 +61,20 @@ export function createDelivery(database) {
       const b = deviceId(secondDevice);
       if (a === b) throw new DeliveryError(400, 'Provide two distinct devices');
       await database.transaction(async tx => {
-        await tx.query('INSERT INTO quietline.direct_conversations(id) VALUES ($1)', [id]);
+        const created = await tx.query(`
+          INSERT INTO quietline.direct_conversations(id) VALUES ($1)
+          ON CONFLICT(id) DO NOTHING RETURNING id
+        `, [id]);
+        if (!created.rows.length) {
+          await tx.query('SELECT id FROM quietline.direct_conversations WHERE id = $1 FOR UPDATE', [id]);
+          const {rows} = await tx.query(`
+            SELECT device_id FROM quietline.direct_members WHERE conversation_id = $1 ORDER BY slot
+          `, [id]);
+          if (rows.length !== 2 || rows[0].device_id !== a || rows[1].device_id !== b) {
+            throw new DeliveryError(409, 'Conversation is bound to another device pair');
+          }
+          return;
+        }
         await tx.query(`
           INSERT INTO quietline.direct_members(conversation_id, device_id, slot)
           VALUES ($1, $2, 1), ($1, $3, 2)
