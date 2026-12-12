@@ -1,4 +1,4 @@
-const idleDelay = 8000;
+const idleDelay = 4000;
 const drainDelay = 250;
 const initialBackoff = 2000;
 const maxBackoff = 30000;

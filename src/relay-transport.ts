@@ -33,7 +33,7 @@ export function createRelayTransport(
   }
   const base = url.href.replace(/\/$/, '');
 
-  async function call(path: string, body?: Outbound | { cursor: string }) {
+  async function call(path: string, body?: Outbound | { cursor: string } | { typing: boolean }) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12000);
     try {
@@ -66,6 +66,10 @@ export function createRelayTransport(
       if (ack?.cursor !== cursor) throw new Error('Unexpected mailbox acknowledgement');
     },
 
+    async typing(value) {
+      await call('/typing', { typing: value });
+    },
+
     async inbox(after) {
       if (!sequence.test(after)) throw new Error('Invalid local cursor');
       const page = await call('/inbox?after=' + after);
@@ -80,7 +84,12 @@ export function createRelayTransport(
       if (page.cursor !== cursor.toString() || (page.hasMore && page.entries.length === 0)) {
         throw new Error('Invalid relay replay cursor');
       }
-      return { entries: page.entries, hasMore: page.hasMore };
+      const typingMs = page.typingMs;
+      return {
+        entries: page.entries,
+        hasMore: page.hasMore,
+        typingMs: Number.isInteger(typingMs) && typingMs >= 0 && typingMs <= 7000 ? typingMs : 0,
+      };
     },
   };
 }

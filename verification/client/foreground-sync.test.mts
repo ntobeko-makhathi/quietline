@@ -43,7 +43,7 @@ test('foreground sync backs off, resets on success, and stops scheduling while b
     assert.deepEqual(fake.delays(), [delay]);
   }
   await fake.tick();
-  assert.deepEqual(fake.delays(), [8000]);
+  assert.deepEqual(fake.delays(), [4000]);
   assert.equal(status.at(-1), 'synced');
   sync.setActive(false);
   sync.request();

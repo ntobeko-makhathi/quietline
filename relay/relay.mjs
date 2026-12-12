@@ -24,7 +24,9 @@ function publicBundle(value) {
   return Object.fromEntries([...numericFields, ...publicFields].map(key => [key, value[key]]));
 }
 
-export function createRelay(path, tokens, deviceIds, enrollmentOptions) {
+export function createRelay(path, tokens, deviceIds, enrollmentOptions, clock = Date.now) {
+  const typingUntil = [0, 0, 0];
+  const typingTtl = 7000;
   if (!enrollmentOptions && (tokens.length !== 2 || tokens[0] === tokens[1]
     || tokens.some(token => !/^[a-f0-9]{64}$/i.test(token)))) {
     throw new Error('Configure two distinct 32-byte hexadecimal device tokens.');
@@ -167,7 +169,10 @@ export function createRelay(path, tokens, deviceIds, enrollmentOptions) {
         }
         const rows = inbox.all(sender, after);
         const entries = rows.slice(0, 32);
-        return reply(200, { entries, cursor: entries.at(-1)?.seq ?? after, hasMore: rows.length > 32 });
+        return reply(200, {
+          entries, cursor: entries.at(-1)?.seq ?? after, hasMore: rows.length > 32,
+          typingMs: Math.max(0, Math.min(typingTtl, typingUntil[3 - sender] - clock())),
+        });
       }
 
       if (url.pathname === '/prekeys' && req.method === 'GET') {
@@ -179,7 +184,7 @@ export function createRelay(path, tokens, deviceIds, enrollmentOptions) {
         return reply(200, { deviceId: expected, bundle: JSON.parse(row.bundle) });
       }
 
-      if (!enroll && (req.method !== 'POST' || !['/envelopes', '/prekeys', '/inbox/ack'].includes(url.pathname))) {
+      if (!enroll && (req.method !== 'POST' || !['/envelopes', '/prekeys', '/inbox/ack', '/typing'].includes(url.pathname))) {
         return reply(404, { error: 'Unknown route' });
       }
       let payload = '';
@@ -200,6 +205,13 @@ export function createRelay(path, tokens, deviceIds, enrollmentOptions) {
       if (url.pathname === '/enroll/verify') {
         const profile = enrollment.verify(body);
         return profile ? reply(200, profile) : reply(401, { error: 'Invalid or expired enrollment code' });
+      }
+      if (url.pathname === '/typing') {
+        if (typeof body?.typing !== 'boolean' || Object.keys(body).length !== 1) {
+          return reply(400, { error: 'Invalid typing update' });
+        }
+        typingUntil[sender] = body.typing ? clock() + typingTtl : 0;
+        return reply(200, { accepted: true });
       }
       if (url.pathname === '/inbox/ack') {
         if (!validCursor(body?.cursor) || Object.keys(body).length !== 1) {

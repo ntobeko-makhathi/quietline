@@ -22,7 +22,8 @@ export interface NativeStore {
 export interface Relay {
   send(envelope: Outbound): Promise<{ seq: string }>;
   acknowledgeInbox(cursor: string): Promise<void>;
-  inbox(after: string): Promise<{ entries: Inbound[]; hasMore: boolean }>;
+  typing?(value: boolean): Promise<void>;
+  inbox(after: string): Promise<{ entries: Inbound[]; hasMore: boolean; typingMs?: number }>;
 }
 
 export function createMessaging(store: NativeStore, relay: Relay) {
@@ -49,6 +50,9 @@ export function createMessaging(store: NativeStore, relay: Relay) {
     markRead(messageId: string) {
       return serialize(() => store.queueReadReceipt(messageId));
     },
+    reportTyping(value: boolean) {
+      return relay.typing?.(value) ?? Promise.resolve();
+    },
     sync() {
       return serialize(async () => {
         async function flush() {
@@ -70,7 +74,7 @@ export function createMessaging(store: NativeStore, relay: Relay) {
         for (const envelope of page.entries) await store.applyInbound(envelope);
         if (page.entries.length) await acknowledge(await store.inboxCursor());
         const pending = await flush();
-        return { more: page.hasMore || pending };
+        return { more: page.hasMore || pending, typingMs: page.typingMs ?? 0 };
       });
     },
   };

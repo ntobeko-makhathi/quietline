@@ -1,5 +1,5 @@
 {$QUIETLINE_RELAY_HOST} {
-    @quietline path /inbox /inbox/ack /envelopes /prekeys /enroll/request /enroll/verify
+    @quietline path /inbox /inbox/ack /typing /envelopes /prekeys /enroll/request /enroll/verify
     reverse_proxy @quietline 127.0.0.1:8787
     respond 404
 }

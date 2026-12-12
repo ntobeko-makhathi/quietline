@@ -116,7 +116,7 @@ acknowledgement ordering test.
 ## Foreground retry behavior
 
 The chat checks the relay immediately on foreground entry and after
-local sends or read receipts. An idle chat checks every eight seconds.
+local sends or read receipts. An idle chat checks every four seconds.
 Transient failures retry with backoff from two to thirty seconds.
 Authorization and cursor conflicts pause automatic retries and display the
 relay error. Sync can also be requested manually.
@@ -182,3 +182,16 @@ The tests inject a mail adapter and do not send email. Actual delivery
 depends on the relay host's mail configuration. Public account signup,
 account recovery, and production abuse controls remain outside this
 two-participant relay.
+
+## Typing indicators
+
+Sharing is off by default. In an open chat, enable **Share typing status**
+to send a boolean to the relay when editing a nonempty draft. Draft contents
+stay on the phone. Updates are throttled. A flag expires after seven seconds
+and is cleared on send, composer clear, opt-out, or backgrounding when the
+relay can be reached. The peer sees the flag with their next foreground inbox
+poll.
+
+Typing is transient routing metadata visible to the relay and the configured
+peer. The relay keeps it only in process memory. It does not create a
+message envelope, durable record, or background notification.

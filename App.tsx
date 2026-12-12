@@ -8,6 +8,7 @@ import {connectQuietline} from './src/native-bridge';
 import {createPrekeyDirectory, type PublicBundle} from './src/prekeys';
 import {RelayResponseError, type RelayRequest} from './src/relay-transport';
 import {createForegroundSync, type SyncStatus} from './src/foreground-sync';
+import {createTypingReporter} from './src/typing';
 
 type ChatMessage = {id: string; outgoing: boolean; text: string; status: string};
 type Messaging = ReturnType<typeof connectQuietline>;
@@ -71,6 +72,9 @@ function Quietline() {
   const [notice, setNotice] = useState('');
   const [syncStatus, setSyncStatus] = useState<SyncStatus>();
   const [syncDetail, setSyncDetail] = useState('');
+  const [shareTyping, setShareTyping] = useState(false);
+  const [peerTyping, setPeerTyping] = useState(false);
+  const typingReporter = useRef<ReturnType<typeof createTypingReporter> | null>(null);
   const syncController = useRef<ReturnType<typeof createForegroundSync> | null>(null);
 
   async function perform(job: () => Promise<void>) {
@@ -154,9 +158,21 @@ function Quietline() {
   useEffect(() => {
     if (!client || setup) return;
     let mounted = true;
+    let typingTimer: ReturnType<typeof setTimeout> | undefined;
+    const reporter = createTypingReporter(value => client.reportTyping(value));
+    typingReporter.current = reporter;
+    function showTyping(remaining = 0) {
+      clearTimeout(typingTimer);
+      setPeerTyping(remaining > 0);
+      if (remaining > 0) typingTimer = setTimeout(() => setPeerTyping(false), remaining);
+    }
     const controller = createForegroundSync(async () => {
       try {
-        return await client.sync();
+        const page = await client.sync();
+        if (mounted && (AppState.currentState ?? 'active') === 'active' && page.typingMs !== undefined) {
+          showTyping(page.typingMs);
+        }
+        return page;
       } finally {
         const refreshed = await native.messages();
         if (mounted) setMessages(refreshed);
@@ -168,10 +184,19 @@ function Quietline() {
       && error.status >= 400 && error.status < 500 && ![408, 425, 429].includes(error.status));
     syncController.current = controller;
     controller.setActive((AppState.currentState ?? 'active') === 'active');
-    const observer = AppState.addEventListener('change', state => controller.setActive(state === 'active'));
+    const observer = AppState.addEventListener('change', state => {
+      controller.setActive(state === 'active');
+      if (state !== 'active') {
+        reporter.clear();
+        showTyping();
+      }
+    });
     return () => {
       mounted = false;
       syncController.current = null;
+      typingReporter.current = null;
+      reporter.clear();
+      clearTimeout(typingTimer);
       observer.remove();
       controller.close();
     };
@@ -249,11 +274,24 @@ function Quietline() {
         {!!notice && <Text accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>}
         {syncStatus === 'retrying' && <Text accessibilityLiveRegion="polite" style={styles.notice}>Sync will retry. Queued messages stay on this device.</Text>}
         {syncStatus === 'blocked' && <Text accessibilityLiveRegion="polite" style={styles.notice}>{syncDetail}</Text>}
+        <View style={styles.typingRow}>
+          <Text accessibilityLiveRegion="polite" style={styles.label}>{peerTyping ? 'Peer is typing…' : ''}</Text>
+          <View style={styles.row}>
+            <Text style={styles.label}>Share typing status</Text>
+            <Switch accessibilityLabel="Share typing status" value={shareTyping} onValueChange={value => {
+              setShareTyping(value);
+              typingReporter.current?.enable(value);
+            }}/>
+          </View>
+        </View>
         <View style={styles.composer}>
           <TextInput accessibilityLabel="Message" placeholder="Write a test message…" value={draft}
-            maxLength={1000} onChangeText={setDraft} style={[styles.input, styles.grow]}/>
+            maxLength={1000} onChangeText={value => {
+              setDraft(value);
+              if ((AppState.currentState ?? 'active') === 'active') typingReporter.current?.edited(Boolean(value.trim()));
+            }} style={[styles.input, styles.grow]}/>
           <Action label="Send" disabled={!draft.trim() || busy} onPress={() => void perform(async () => {
-            await client.sendText(draft.trim()); setDraft(''); setMessages(await native.messages()); syncController.current?.request();
+            await client.sendText(draft.trim()); typingReporter.current?.clear(); setDraft(''); setMessages(await native.messages()); syncController.current?.request();
           })}/>
           <Action label="Sync" disabled={busy} onPress={() => syncController.current?.request()}/>
         </View>
@@ -283,6 +321,7 @@ const styles = StyleSheet.create({
   outgoing: {alignSelf: 'flex-end', backgroundColor: colors.green},
   bundle: {backgroundColor: colors.panel, padding: 12, color: colors.ink},
   notice: {paddingHorizontal: 20, paddingVertical: 8, color: colors.ink},
+  typingRow: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 12},
   composer: {flexDirection: 'row', alignItems: 'center', gap: 6, padding: 10},
   grow: {flex: 1, minWidth: 0},
 });

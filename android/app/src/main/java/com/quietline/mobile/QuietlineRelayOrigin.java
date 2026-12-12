@@ -27,7 +27,7 @@ public final class QuietlineRelayOrigin {
 
     private static boolean isRelayRoute(String path) {
         return "/prekeys".equals(path) || "/envelopes".equals(path)
-                || "/inbox".equals(path) || "/inbox/ack".equals(path);
+                || "/typing".equals(path) || "/inbox".equals(path) || "/inbox/ack".equals(path);
     }
 
     public URI requireAllowed(String destination) {
