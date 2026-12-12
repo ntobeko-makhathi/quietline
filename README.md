@@ -195,3 +195,18 @@ poll.
 Typing is transient routing metadata visible to the relay and the configured
 peer. The relay keeps it only in process memory. It does not create a
 message envelope, durable record, or background notification.
+
+## Renew a credential on the same device
+
+If an email-enrolled relay rejects the saved credential, open **Renew
+relay access** in the conversation. Request a code for the original
+enrollment email and select **Verify and reconnect**. The app sends the
+request to its saved HTTPS relay. The relay checks the expected local UUID,
+peer UUID, and slot before issuing a replacement token. The native profile
+replaces only the credential. The Signal identity, verification state,
+queued ciphertext, replay cursor, and chat history remain in the endpoint
+vault. The phone starts another sync once renewal succeeds.
+
+If the verification response is lost after rotation, request another code
+after the configured cooldown. This flow assumes the same installed app
+and retained vault. It does not recover message history from a lost phone.

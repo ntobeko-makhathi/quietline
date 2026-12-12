@@ -48,7 +48,11 @@ export function createEnrollment(db, transaction, identities, options) {
 
   function account(body) {
     if (typeof body?.email !== 'string' || body.email.length > 254) return 0;
-    return slots.indexOf(body.email.trim().toLowerCase()) + 1;
+    const slot = slots.indexOf(body.email.trim().toLowerCase()) + 1;
+    if (!slot || body.expected === undefined) return slot;
+    const expected = body.expected;
+    return expected && expected.slot === slot && expected.local === identities[slot - 1]
+      && expected.peer === identities[2 - slot] ? slot : 0;
   }
 
   return {

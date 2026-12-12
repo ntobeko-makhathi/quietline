@@ -72,6 +72,11 @@ function Quietline() {
   const [notice, setNotice] = useState('');
   const [syncStatus, setSyncStatus] = useState<SyncStatus>();
   const [syncDetail, setSyncDetail] = useState('');
+  const [renewalNeeded, setRenewalNeeded] = useState(false);
+  const [renewalOpen, setRenewalOpen] = useState(false);
+  const [renewalEmail, setRenewalEmail] = useState('');
+  const [renewalCode, setRenewalCode] = useState('');
+  const [renewalRequested, setRenewalRequested] = useState(false);
   const [shareTyping, setShareTyping] = useState(false);
   const [peerTyping, setPeerTyping] = useState(false);
   const typingReporter = useRef<ReturnType<typeof createTypingReporter> | null>(null);
@@ -119,6 +124,30 @@ function Quietline() {
     setEmail('');
     await native.configure(profile.local, profile.peer, profile.slot, profile.readReceipts);
     applyProfile(profile, await native.messages(), await native.peerVerified());
+  }
+
+  function closeRenewal() {
+    setRenewalOpen(false);
+    setRenewalRequested(false);
+    setRenewalEmail('');
+    setRenewalCode('');
+  }
+
+  async function requestRenewal() {
+    if (!renewalEmail.trim()) throw new Error('Enter the email configured for this device.');
+    await https.requestRenewal(renewalEmail.trim());
+    setRenewalRequested(true);
+    setNotice('If the email matches this device, a code will arrive shortly.');
+  }
+
+  async function verifyRenewal() {
+    if (!/^\d{6}$/.test(renewalCode.trim())) throw new Error('Enter the six-digit code.');
+    await https.verifyRenewal(renewalEmail.trim(), renewalCode.trim());
+    closeRenewal();
+    setRenewalNeeded(false);
+    setSyncStatus(undefined);
+    setNotice('Relay access renewed. Syncing…');
+    syncController.current?.request();
   }
 
   function applyProfile(profile: RelayProfile, history: ChatMessage[], verified: boolean) {
@@ -179,6 +208,8 @@ function Quietline() {
       }
     }, (status, error) => {
       setSyncStatus(status);
+      setRenewalNeeded(status === 'blocked' && error instanceof RelayResponseError && error.status === 401);
+      if (status === 'synced') setNotice(previous => previous === 'Relay access renewed. Syncing…' ? '' : previous);
       setSyncDetail(error instanceof Error ? error.message : '');
     }, error => error instanceof RelayResponseError
       && error.status >= 400 && error.status < 500 && ![408, 425, 429].includes(error.status));
@@ -273,7 +304,23 @@ function Quietline() {
           </View>}/>
         {!!notice && <Text accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>}
         {syncStatus === 'retrying' && <Text accessibilityLiveRegion="polite" style={styles.notice}>Sync will retry. Queued messages stay on this device.</Text>}
-        {syncStatus === 'blocked' && <Text accessibilityLiveRegion="polite" style={styles.notice}>{syncDetail}</Text>}
+        {syncStatus === 'blocked' && <Text accessibilityLiveRegion="polite" style={styles.notice}>
+          {renewalNeeded ? 'The relay rejected this device’s credential.' : syncDetail}
+        </Text>}
+        {renewalNeeded && !renewalOpen && <View style={styles.renewalPanel}>
+          <Action label="Renew relay access" onPress={() => {setNotice(''); setRenewalOpen(true);}}/>
+        </View>}
+        {renewalOpen && <ScrollView keyboardShouldPersistTaps="handled" style={styles.renewalPanel}
+          contentContainerStyle={styles.renewalFields}>
+          <Field label="Paired device email" value={renewalEmail} setValue={setRenewalEmail}/>
+          <Action label={renewalRequested ? 'Request another code' : 'Email me a renewal code'} disabled={busy}
+            onPress={() => void perform(requestRenewal)}/>
+          {renewalRequested && <>
+            <Field label="Renewal code" value={renewalCode} setValue={setRenewalCode} secret/>
+            <Action label="Verify and reconnect" disabled={busy} onPress={() => void perform(verifyRenewal)}/>
+          </>}
+          <Action label="Cancel renewal" disabled={busy} onPress={closeRenewal}/>
+        </ScrollView>}
         <View style={styles.typingRow}>
           <Text accessibilityLiveRegion="polite" style={styles.label}>{peerTyping ? 'Peer is typing…' : ''}</Text>
           <View style={styles.row}>
@@ -321,6 +368,8 @@ const styles = StyleSheet.create({
   outgoing: {alignSelf: 'flex-end', backgroundColor: colors.green},
   bundle: {backgroundColor: colors.panel, padding: 12, color: colors.ink},
   notice: {paddingHorizontal: 20, paddingVertical: 8, color: colors.ink},
+  renewalPanel: {maxHeight: 285, paddingHorizontal: 12},
+  renewalFields: {gap: 8},
   typingRow: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 12},
   composer: {flexDirection: 'row', alignItems: 'center', gap: 6, padding: 10},
   grow: {flex: 1, minWidth: 0},

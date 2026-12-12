@@ -65,13 +65,31 @@ test('email enrollment bounds attempts, expires codes, and rotates only the enro
     await close();
     await open();
     assert.equal((await inbox(profile.token)).status, 200);
+    const envelope = {clientId: randomUUID(), protocol: 'signal', ciphertext: randomBytes(32).toString('base64')};
+    const send = token => fetch(base + '/envelopes', {
+      method: 'POST',
+      headers: {authorization: 'Bearer ' + token, 'content-type': 'application/json'},
+      body: JSON.stringify(envelope),
+    });
+    const firstSend = await (await send(profile.token)).json();
+    assert.match(firstSend.seq, /^[1-9][0-9]*$/);
 
     stamp += 60_000;
-    await request(emails[0]);
-    const rotated = await (await verify(emails[0], deliveries[3].code)).json();
+    const expected = {local: ids[0], peer: ids[1], slot: 1};
+    const wrongPair = {...expected, peer: randomUUID()};
+    assert.equal((await post('/enroll/request', {email: emails[0], expected: wrongPair})).status, 202);
+    assert.equal(deliveries.length, 3);
+    assert.equal((await post('/enroll/request', {email: emails[0], expected})).status, 202);
+    assert.equal(deliveries.length, 4);
+    const renewal = {email: emails[0], code: deliveries[3].code};
+    assert.equal((await post('/enroll/verify', {...renewal, expected: wrongPair})).status, 401);
+    assert.equal((await inbox(profile.token)).status, 200);
+    const rotated = await (await post('/enroll/verify', {...renewal, expected})).json();
     assert.notEqual(rotated.token, profile.token);
     assert.equal((await inbox(profile.token)).status, 401);
     assert.equal((await inbox(rotated.token)).status, 200);
+    assert.deepEqual(await (await send(rotated.token)).json(), firstSend);
+    assert.equal((await send(profile.token)).status, 401);
     stamp += 60_000;
     await request(emails[0]);
     stamp += 60_000;

@@ -105,14 +105,40 @@ class QuietlineHttpsModule(context: ReactApplicationContext) : ReactContextBaseJ
         super.invalidate()
     }
 
+    private fun enrollmentBody(email: String, previous: Profile?): JSONObject =
+        JSONObject().put("email", email).apply {
+            if (previous != null) put("expected", JSONObject()
+                .put("local", previous.local).put("peer", previous.peer).put("slot", previous.slot))
+        }
+
+    private fun requestCode(origin: QuietlineRelayOrigin, email: String, previous: Profile?) {
+        val body = enrollmentBody(email, previous).toString()
+        val response = exchange(URI.create(origin.value() + "/enroll/request"), body, null)
+        check(response.first == 202)
+    }
+
+    private fun verifyCode(origin: QuietlineRelayOrigin, email: String, code: String,
+                           readReceipts: Boolean, previous: Profile?): Profile {
+        val body = enrollmentBody(email, previous).put("code", code).toString()
+        val response = exchange(URI.create(origin.value() + "/enroll/verify"), body, null)
+        check(response.first == 200)
+        val json = JSONObject(response.second)
+        val token = json.getString("token")
+        val local = UUID.fromString(json.getString("local")).toString()
+        val peer = UUID.fromString(json.getString("peer")).toString()
+        val slot = json.getInt("slot")
+        require(Regex("^[a-f0-9]{64}$").matches(token) && local != peer && (slot == 1 || slot == 2))
+        require(previous == null || (previous.local == local && previous.peer == peer && previous.slot == slot))
+        val profile = Profile(origin, token, local, peer, slot, readReceipts, previous?.chatOpened ?: false)
+        vault.write(profile.encode())
+        return profile
+    }
+
     @ReactMethod
     fun requestEnrollment(origin: String, email: String, promise: Promise) =
         run(promise, "Quietline could not request an enrollment code.") {
             check(load() == null)
-            val base = QuietlineRelayOrigin(origin).value()
-            val response = exchange(URI.create(base + "/enroll/request"),
-                JSONObject().put("email", email).toString(), null)
-            check(response.first == 202)
+            requestCode(QuietlineRelayOrigin(origin), email, null)
             null
         }
 
@@ -120,19 +146,23 @@ class QuietlineHttpsModule(context: ReactApplicationContext) : ReactContextBaseJ
     fun verifyEnrollment(origin: String, email: String, code: String, readReceipts: Boolean, promise: Promise) =
         run(promise, "The enrollment code was invalid, expired, or could not be checked.") {
             check(load() == null)
-            val relay = QuietlineRelayOrigin(origin)
-            val body = JSONObject().put("email", email).put("code", code).toString()
-            val response = exchange(URI.create(relay.value() + "/enroll/verify"), body, null)
-            check(response.first == 200)
-            val json = JSONObject(response.second)
-            val token = json.getString("token")
-            val local = UUID.fromString(json.getString("local")).toString()
-            val peer = UUID.fromString(json.getString("peer")).toString()
-            val slot = json.getInt("slot")
-            require(Regex("^[a-f0-9]{64}$").matches(token) && local != peer && (slot == 1 || slot == 2))
-            val profile = Profile(relay, token, local, peer, slot, readReceipts, false)
-            vault.write(profile.encode())
-            profile.publicFields()
+            verifyCode(QuietlineRelayOrigin(origin), email, code, readReceipts, null).publicFields()
+        }
+
+    @ReactMethod
+    fun requestRenewal(email: String, promise: Promise) =
+        run(promise, "Quietline could not request a code from the paired relay.") {
+            val previous = checkNotNull(load())
+            requestCode(previous.origin, email, previous)
+            null
+        }
+
+    @ReactMethod
+    fun verifyRenewal(email: String, code: String, promise: Promise) =
+        run(promise, "The renewal code was invalid, expired, or could not be checked.") {
+            val previous = checkNotNull(load())
+            verifyCode(previous.origin, email, code, previous.readReceipts, previous)
+            null
         }
 
     @ReactMethod
