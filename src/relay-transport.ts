@@ -29,7 +29,7 @@ export function createRelayTransport(
   }
   const base = url.href.replace(/\/$/, '');
 
-  async function call(path: string, body?: Outbound) {
+  async function call(path: string, body?: Outbound | { cursor: string }) {
     const bearer = await token();
     if (!bearer) throw new Error('Device authentication required');
     const controller = new AbortController();
@@ -40,6 +40,9 @@ export function createRelayTransport(
         body: body ? JSON.stringify(body) : undefined,
         signal: controller.signal,
       });
+      if (response.status === 409 && (path.startsWith('/inbox?') || path === '/inbox/ack')) {
+        throw new Error('This device’s saved inbox cursor does not match the relay.');
+      }
       if (response.status < 200 || response.status >= 300) throw new Error('Relay request failed (' + response.status + ')');
       return JSON.parse(response.body);
     } finally {
@@ -54,6 +57,12 @@ export function createRelayTransport(
         throw new Error('Invalid relay acknowledgement');
       }
       return { seq: data.seq };
+    },
+
+    async acknowledgeInbox(cursor) {
+      if (!sequence.test(cursor)) throw new Error('Invalid local cursor');
+      const ack = await call('/inbox/ack', { cursor });
+      if (ack?.cursor !== cursor) throw new Error('Unexpected mailbox acknowledgement');
     },
 
     async inbox(after) {

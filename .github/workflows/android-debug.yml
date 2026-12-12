@@ -35,6 +35,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run test:relay
+      - run: npm run test:client
       - name: Build bundled debug APK and instrumentation APK
         working-directory: android
         run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --console=plain

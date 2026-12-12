@@ -73,6 +73,8 @@ test('two Java endpoints recover offline delivery and receipts across processes 
     assert.equal(bobInbox.length, 1);
     await apply(1, bobInbox[0]);
     await apply(1, bobInbox[0]);
+    await relay(1, '/inbox/ack', { cursor: bobInbox[0].seq });
+    assert.deepEqual(await relay(0, '/envelopes', retried), accepted);
     const [, receivedStatus, received] = (await peer(1, 'chat')).split('\t');
     assert.equal(receivedStatus, 'delivered');
     assert.equal(Buffer.from(received, 'base64').toString('utf8'), content);
@@ -82,6 +84,7 @@ test('two Java endpoints recover offline delivery and receipts across processes 
     await peer(1, 'accepted', delivery.clientId);
     const deliveryRow = (await relay(0, '/inbox')).entries[0];
     await apply(0, deliveryRow);
+    await relay(0, '/inbox/ack', { cursor: deliveryRow.seq });
     await peer(0, 'accepted', send.clientId);
     assert.equal((await peer(0, 'chat')).split('\t')[1], 'delivered');
 
@@ -94,6 +97,7 @@ test('two Java endpoints recover offline delivery and receipts across processes 
     const readRows = (await relay(0, '/inbox?after=' + deliveryRow.seq)).entries;
     assert.equal(readRows.length, 1);
     await apply(0, readRows[0]);
+    await relay(0, '/inbox/ack', { cursor: readRows[0].seq });
     assert.equal((await peer(0, 'chat')).split('\t')[1], 'read');
   } finally {
     if (server?.listening) await stopRelay();

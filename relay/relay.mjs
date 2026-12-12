@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
 const digest = token => createHash('sha256').update(token).digest('hex');
+const validCursor = value => typeof value === 'string' && /^(0|[1-9][0-9]{0,18})$/.test(value)
+  && BigInt(value) <= 9223372036854775807n;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 const numericFields = ['registrationId', 'deviceId', 'preKeyId', 'signedPreKeyId', 'kyberId'];
@@ -42,6 +44,17 @@ export function createRelay(path, tokens, deviceIds) {
       identity_key TEXT NOT NULL,
       bundle TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS mailbox_cursors (
+      recipient INTEGER PRIMARY KEY,
+      seq INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS send_receipts (
+      sender INTEGER NOT NULL,
+      client_id TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      payload_digest TEXT NOT NULL,
+      PRIMARY KEY(sender, client_id)
+    );
     CREATE TABLE IF NOT EXISTS envelopes (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       sender INTEGER NOT NULL,
@@ -51,12 +64,67 @@ export function createRelay(path, tokens, deviceIds) {
       ciphertext TEXT NOT NULL,
       UNIQUE(sender, client_id)
     );
+    CREATE INDEX IF NOT EXISTS envelopes_mailbox ON envelopes(recipient, seq);
   `);
   const add = db.prepare(`
     INSERT INTO envelopes(sender, recipient, client_id, protocol, ciphertext)
     VALUES (?, ?, ?, ?, ?) ON CONFLICT(sender, client_id) DO NOTHING
   `);
   const accepted = db.prepare('SELECT CAST(seq AS TEXT) AS seq, protocol, ciphertext FROM envelopes WHERE sender = ? AND client_id = ?');
+  const completed = db.prepare('SELECT CAST(seq AS TEXT) AS seq, payload_digest FROM send_receipts WHERE sender = ? AND client_id = ?');
+  const mailbox = db.prepare('SELECT CAST(seq AS TEXT) AS seq FROM mailbox_cursors WHERE recipient = ?');
+  const ackTarget = db.prepare('SELECT 1 FROM envelopes WHERE recipient = ? AND seq = CAST(? AS INTEGER)');
+  const ackRows = db.prepare(`
+    SELECT sender, client_id, CAST(seq AS TEXT) AS seq, protocol, ciphertext
+    FROM envelopes WHERE recipient = ? AND seq <= CAST(? AS INTEGER) ORDER BY envelopes.seq
+  `);
+  const saveReceipt = db.prepare(`
+    INSERT INTO send_receipts(sender, client_id, seq, payload_digest)
+    VALUES (?, ?, CAST(? AS INTEGER), ?)
+  `);
+  const prune = db.prepare('DELETE FROM envelopes WHERE recipient = ? AND seq <= CAST(? AS INTEGER)');
+  const saveCursor = db.prepare(`
+    INSERT INTO mailbox_cursors(recipient, seq) VALUES (?, CAST(? AS INTEGER))
+    ON CONFLICT(recipient) DO UPDATE SET seq = excluded.seq
+  `);
+  const payloadDigest = (protocol, ciphertext) => digest(protocol + ':' + ciphertext);
+
+  function transaction(callback) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = callback();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function acknowledge(recipient, cursor) {
+    return transaction(() => {
+      const previous = mailbox.get(recipient)?.seq ?? '0';
+      if (BigInt(cursor) <= BigInt(previous)) return previous;
+      if (!ackTarget.get(recipient, cursor)) return null;
+      for (const row of ackRows.iterate(recipient, cursor)) {
+        saveReceipt.run(row.sender, row.client_id, row.seq, payloadDigest(row.protocol, row.ciphertext));
+      }
+      prune.run(recipient, cursor);
+      saveCursor.run(recipient, cursor);
+      return cursor;
+    });
+  }
+
+  function acceptEnvelope(sender, id, protocol, ciphertext) {
+    return transaction(() => {
+      const receipt = completed.get(sender, id);
+      if (receipt) return receipt.payload_digest === payloadDigest(protocol, ciphertext) ? receipt.seq : null;
+      add.run(sender, 3 - sender, id, protocol, ciphertext);
+      const row = accepted.get(sender, id);
+      return row.protocol === protocol && row.ciphertext === ciphertext ? row.seq : null;
+    });
+  }
+
   const inbox = db.prepare(`
     SELECT CAST(seq AS TEXT) AS seq, sender, client_id AS clientId, protocol, ciphertext
     FROM envelopes WHERE recipient = ? AND seq > CAST(? AS INTEGER)
@@ -84,8 +152,12 @@ export function createRelay(path, tokens, deviceIds) {
       const url = new URL(req.url, 'http://localhost');
       if (req.method === 'GET' && url.pathname === '/inbox') {
         const after = url.searchParams.get('after') ?? '0';
-        if (!/^(0|[1-9][0-9]{0,18})$/.test(after) || BigInt(after) > 9223372036854775807n) {
+        if (!validCursor(after)) {
           return reply(400, { error: 'Invalid cursor' });
+        }
+        const floor = mailbox.get(sender)?.seq ?? '0';
+        if (BigInt(after) < BigInt(floor)) {
+          return reply(409, { error: 'Device history is older than the acknowledged mailbox' });
         }
         const rows = inbox.all(sender, after);
         const entries = rows.slice(0, 32);
@@ -101,7 +173,7 @@ export function createRelay(path, tokens, deviceIds) {
         return reply(200, { deviceId: expected, bundle: JSON.parse(row.bundle) });
       }
 
-      if (req.method !== 'POST' || !['/envelopes', '/prekeys'].includes(url.pathname)) {
+      if (req.method !== 'POST' || !['/envelopes', '/prekeys', '/inbox/ack'].includes(url.pathname)) {
         return reply(404, { error: 'Unknown route' });
       }
       let payload = '';
@@ -115,6 +187,14 @@ export function createRelay(path, tokens, deviceIds) {
       }
       let body;
       try { body = JSON.parse(payload); } catch { return reply(400, { error: 'Invalid JSON' }); }
+      if (url.pathname === '/inbox/ack') {
+        if (!validCursor(body?.cursor) || Object.keys(body).length !== 1) {
+          return reply(400, { error: 'Invalid acknowledgement cursor' });
+        }
+        const cursor = acknowledge(sender, body.cursor);
+        if (cursor === null) return reply(409, { error: 'Cursor is outside this mailbox' });
+        return reply(200, { cursor });
+      }
       if (url.pathname === '/prekeys') {
         if (!identities) return reply(404, { error: 'Prekey directory unavailable' });
         const own = identities[sender - 1];
@@ -139,13 +219,9 @@ export function createRelay(path, tokens, deviceIds) {
         || Buffer.from(ciphertext, 'base64').toString('base64') !== ciphertext) {
         return reply(400, { error: 'Invalid envelope' });
       }
-      const id = clientId.toLowerCase();
-      add.run(sender, 3 - sender, id, protocol, ciphertext);
-      const row = accepted.get(sender, id);
-      if (row.protocol !== protocol || row.ciphertext !== ciphertext) {
-        return reply(409, { error: 'Message ID already used for a different envelope' });
-      }
-      return reply(200, { seq: row.seq });
+      const seq = acceptEnvelope(sender, clientId.toLowerCase(), protocol, ciphertext);
+      if (seq === null) return reply(409, { error: 'Message ID already used for a different envelope' });
+      return reply(200, { seq });
     } catch {
       return reply(500, { error: 'Relay unavailable' });
     }

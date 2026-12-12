@@ -93,3 +93,21 @@ can be retried. Publish a fresh bundle after restarting the receiver if a
 new session is needed. Account signup, multidevice prekey claims, and an
 identity reset flow remain outside this test relay. The Android package still
 needs a device build.
+
+## Acknowledged mailbox cleanup
+
+After an authenticated, decrypted message and its cursor are committed
+locally, the client sends the cursor to `POST /inbox/ack`. The relay deletes
+the acknowledged ciphertext rows and commits the mailbox cursor and retry
+receipts in one SQLite transaction. It retains sender slot, client UUID,
+sequence, and a SHA-256 digest of the protocol type and ciphertext to
+recognize exact retries after deletion. These records currently have no
+expiry. Unacknowledged ciphertext stays available for offline recipients.
+Deletion is from the live database rows. Old WAL pages, backups, and copies
+are outside this cleanup policy.
+
+A client whose local state predates the acknowledged cursor receives a
+conflict rather than silently skipping history. This relay assumes one
+durable endpoint per slot. History transfer and recovery after local state
+loss need a separate design. Run `npm run test:client` for the commit and
+acknowledgement ordering test.
