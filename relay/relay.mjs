@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { createEnrollment } from './enrollment.mjs';
 
 const digest = token => createHash('sha256').update(token).digest('hex');
 const validCursor = value => typeof value === 'string' && /^(0|[1-9][0-9]{0,18})$/.test(value)
@@ -23,8 +24,9 @@ function publicBundle(value) {
   return Object.fromEntries([...numericFields, ...publicFields].map(key => [key, value[key]]));
 }
 
-export function createRelay(path, tokens, deviceIds) {
-  if (tokens.length !== 2 || tokens[0] === tokens[1] || tokens.some(token => !/^[a-f0-9]{64}$/i.test(token))) {
+export function createRelay(path, tokens, deviceIds, enrollmentOptions) {
+  if (!enrollmentOptions && (tokens.length !== 2 || tokens[0] === tokens[1]
+    || tokens.some(token => !/^[a-f0-9]{64}$/i.test(token)))) {
     throw new Error('Configure two distinct 32-byte hexadecimal device tokens.');
   }
   if (deviceIds && (deviceIds.length !== 2 || deviceIds.some(id => typeof id !== 'string' || !uuid.test(id))
@@ -32,7 +34,7 @@ export function createRelay(path, tokens, deviceIds) {
     throw new Error('Configure two distinct device UUIDs.');
   }
   const identities = deviceIds?.map(id => id.toLowerCase());
-  const devices = new Map(tokens.map((token, index) => [digest(token), index + 1]));
+  const devices = new Map(enrollmentOptions ? [] : tokens.map((token, index) => [digest(token), index + 1]));
   const db = new DatabaseSync(path);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -101,6 +103,8 @@ export function createRelay(path, tokens, deviceIds) {
     }
   }
 
+  const enrollment = enrollmentOptions && createEnrollment(db, transaction, identities, enrollmentOptions);
+
   function acknowledge(recipient, cursor) {
     return transaction(() => {
       const previous = mailbox.get(recipient)?.seq ?? '0';
@@ -145,11 +149,13 @@ export function createRelay(path, tokens, deviceIds) {
       res.end(JSON.stringify(body));
     };
     const token = /^Bearer ([a-f0-9]{64})$/i.exec(req.headers.authorization ?? '')?.[1];
-    const sender = token && devices.get(digest(token));
-    if (!sender) return reply(401, { error: 'Unauthorized' });
+    const sender = token && (enrollment ? enrollment.authenticate(token) : devices.get(digest(token)));
 
     try {
       const url = new URL(req.url, 'http://localhost');
+      const enroll = url.pathname === '/enroll/request' || url.pathname === '/enroll/verify';
+      if (enroll && (!enrollment || req.method !== 'POST')) return reply(404, { error: 'Unknown route' });
+      if (!enroll && !sender) return reply(401, { error: 'Unauthorized' });
       if (req.method === 'GET' && url.pathname === '/inbox') {
         const after = url.searchParams.get('after') ?? '0';
         if (!validCursor(after)) {
@@ -173,7 +179,7 @@ export function createRelay(path, tokens, deviceIds) {
         return reply(200, { deviceId: expected, bundle: JSON.parse(row.bundle) });
       }
 
-      if (req.method !== 'POST' || !['/envelopes', '/prekeys', '/inbox/ack'].includes(url.pathname)) {
+      if (!enroll && (req.method !== 'POST' || !['/envelopes', '/prekeys', '/inbox/ack'].includes(url.pathname))) {
         return reply(404, { error: 'Unknown route' });
       }
       let payload = '';
@@ -187,6 +193,14 @@ export function createRelay(path, tokens, deviceIds) {
       }
       let body;
       try { body = JSON.parse(payload); } catch { return reply(400, { error: 'Invalid JSON' }); }
+      if (url.pathname === '/enroll/request') {
+        await enrollment.request(body);
+        return reply(202, { accepted: true });
+      }
+      if (url.pathname === '/enroll/verify') {
+        const profile = enrollment.verify(body);
+        return profile ? reply(200, profile) : reply(401, { error: 'Invalid or expired enrollment code' });
+      }
       if (url.pathname === '/inbox/ack') {
         if (!validCursor(body?.cursor) || Object.keys(body).length !== 1) {
           return reply(400, { error: 'Invalid acknowledgement cursor' });

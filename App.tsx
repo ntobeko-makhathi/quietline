@@ -48,6 +48,10 @@ function Field({label, value, setValue, secret = false}: {
 function Quietline() {
   const [relay, setRelay] = useState('');
   const [token, setToken] = useState('');
+  const [email, setEmail] = useState('');
+  const [code, setCode] = useState('');
+  const [codeRequested, setCodeRequested] = useState(false);
+  const [manualSetup, setManualSetup] = useState(false);
   const [local, setLocal] = useState('');
   const [peer, setPeer] = useState('');
   const [slot, setSlot] = useState<1 | 2>(1);
@@ -94,6 +98,22 @@ function Quietline() {
       relay.trim(), deviceToken, local.trim(), peer.trim(), slot, receipt,
     );
     setToken('');
+    applyProfile(profile, await native.messages(), await native.peerVerified());
+  }
+
+  async function requestEmailCode() {
+    if (!email.trim()) throw new Error('Enter the email configured for this device.');
+    await https.requestEnrollment(relay.trim(), email.trim());
+    setCodeRequested(true);
+    setNotice('If this email is enrolled, a code will arrive shortly.');
+  }
+
+  async function verifyEmailCode() {
+    if (!/^\d{6}$/.test(code.trim())) throw new Error('Enter the six-digit code.');
+    const profile: RelayProfile = await https.verifyEnrollment(relay.trim(), email.trim(), code.trim(), receipt);
+    setCode('');
+    setEmail('');
+    await native.configure(profile.local, profile.peer, profile.slot, profile.readReceipts);
     applyProfile(profile, await native.messages(), await native.peerVerified());
   }
 
@@ -194,15 +214,26 @@ function Quietline() {
           <Action label="Open chat" disabled={busy || !peerVerified} onPress={() => void perform(async () => {await https.markChatOpened(); setSetup(false);})}/>
         </> : <>
           <Field label="HTTPS relay URL" value={relay} setValue={setRelay}/>
-          <Field label="This device UUID" value={local} setValue={setLocal}/>
-          <Field label="Peer device UUID" value={peer} setValue={setPeer}/>
-          <Field label="Relay token" value={token} setValue={setToken} secret/>
-          <View style={styles.row}>
-            <Action label={slot === 1 ? 'Slot A selected' : 'Slot A'} onPress={() => setSlot(1)}/>
-            <Action label={slot === 2 ? 'Slot B selected' : 'Slot B'} onPress={() => setSlot(2)}/>
-          </View>
+          {manualSetup ? <>
+            <Field label="This device UUID" value={local} setValue={setLocal}/>
+            <Field label="Peer device UUID" value={peer} setValue={setPeer}/>
+            <Field label="Relay token" value={token} setValue={setToken} secret/>
+            <View style={styles.row}>
+              <Action label={slot === 1 ? 'Slot A selected' : 'Slot A'} onPress={() => setSlot(1)}/>
+              <Action label={slot === 2 ? 'Slot B selected' : 'Slot B'} onPress={() => setSlot(2)}/>
+            </View>
+          </> : <>
+            <Field label="Enrollment email" value={email} setValue={setEmail}/>
+            <Action label={codeRequested ? 'Request another code' : 'Email me a code'} disabled={busy}
+              onPress={() => void perform(requestEmailCode)}/>
+            {codeRequested && <Field label="Six-digit code" value={code} setValue={setCode} secret/>}
+          </>}
           <View style={styles.row}><Text style={styles.label}>Send read receipts</Text><Switch value={receipt} onValueChange={setReceipt}/></View>
-          <Action label="Connect device" disabled={busy} onPress={() => void perform(configure)}/>
+          {manualSetup
+            ? <Action label="Connect device" disabled={busy} onPress={() => void perform(configure)}/>
+            : codeRequested && <Action label="Verify code" disabled={busy} onPress={() => void perform(verifyEmailCode)}/>}
+          <Action label={manualSetup ? 'Use email enrollment' : 'Use a preconfigured token'} disabled={busy}
+            onPress={() => setManualSetup(!manualSetup)}/>
         </>}
         {!!notice && <Text accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>}
       </ScrollView> : client && <>

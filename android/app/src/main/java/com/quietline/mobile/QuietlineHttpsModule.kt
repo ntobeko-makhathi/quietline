@@ -7,6 +7,7 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.URI
 import java.util.UUID
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -105,47 +106,81 @@ class QuietlineHttpsModule(context: ReactApplicationContext) : ReactContextBaseJ
     }
 
     @ReactMethod
+    fun requestEnrollment(origin: String, email: String, promise: Promise) =
+        run(promise, "Quietline could not request an enrollment code.") {
+            check(load() == null)
+            val base = QuietlineRelayOrigin(origin).value()
+            val response = exchange(URI.create(base + "/enroll/request"),
+                JSONObject().put("email", email).toString(), null)
+            check(response.first == 202)
+            null
+        }
+
+    @ReactMethod
+    fun verifyEnrollment(origin: String, email: String, code: String, readReceipts: Boolean, promise: Promise) =
+        run(promise, "The enrollment code was invalid, expired, or could not be checked.") {
+            check(load() == null)
+            val relay = QuietlineRelayOrigin(origin)
+            val body = JSONObject().put("email", email).put("code", code).toString()
+            val response = exchange(URI.create(relay.value() + "/enroll/verify"), body, null)
+            check(response.first == 200)
+            val json = JSONObject(response.second)
+            val token = json.getString("token")
+            val local = UUID.fromString(json.getString("local")).toString()
+            val peer = UUID.fromString(json.getString("peer")).toString()
+            val slot = json.getInt("slot")
+            require(Regex("^[a-f0-9]{64}$").matches(token) && local != peer && (slot == 1 || slot == 2))
+            val profile = Profile(relay, token, local, peer, slot, readReceipts, false)
+            vault.write(profile.encode())
+            profile.publicFields()
+        }
+
+    @ReactMethod
     fun request(destination: String, body: String?, promise: Promise) =
         run(promise, "Quietline could not reach its configured HTTPS relay") {
             val profile = checkNotNull(load())
-            val target = profile.origin.requireAllowed(destination)
-            val connection = target.toURL().openConnection() as HttpsURLConnection
-            try {
-                connection.instanceFollowRedirects = false
-                connection.connectTimeout = 8000
-                connection.readTimeout = 8000
-                connection.useCaches = false
-                connection.requestMethod = if (body == null) "GET" else "POST"
-                connection.setRequestProperty("Authorization", "Bearer " + profile.token)
-                connection.setRequestProperty("Accept", "application/json")
-                if (body != null) {
-                    val bytes = body.toByteArray(Charsets.UTF_8)
-                    require(bytes.size <= 24000)
-                    connection.doOutput = true
-                    connection.setRequestProperty("Content-Type", "application/json")
-                    connection.setFixedLengthStreamingMode(bytes.size)
-                    connection.outputStream.use { it.write(bytes) }
-                }
-                val status = connection.responseCode
-                val payload = if (status in 200..299) connection.inputStream.use { input ->
-                    val output = ByteArrayOutputStream()
-                    val chunk = ByteArray(8192)
-                    val expires = android.os.SystemClock.elapsedRealtime() + 8000
-                    while (true) {
-                        check(android.os.SystemClock.elapsedRealtime() <= expires)
-                        val count = input.read(chunk)
-                        if (count == -1) break
-                        check(output.size() + count <= 1_048_576)
-                        output.write(chunk, 0, count)
-                    }
-                    output.toString("UTF-8")
-                } else ""
-                Arguments.createMap().apply {
-                    putInt("status", status)
-                    putString("body", payload)
-                }
-            } finally {
-                connection.disconnect()
+            val response = exchange(profile.origin.requireAllowed(destination), body, profile.token)
+            Arguments.createMap().apply {
+                putInt("status", response.first)
+                putString("body", response.second)
             }
         }
+
+    private fun exchange(target: URI, body: String?, token: String?): Pair<Int, String> {
+        val connection = target.toURL().openConnection() as HttpsURLConnection
+        try {
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 8000
+            connection.readTimeout = 8000
+            connection.useCaches = false
+            connection.requestMethod = if (body == null) "GET" else "POST"
+            if (token != null) connection.setRequestProperty("Authorization", "Bearer " + token)
+            connection.setRequestProperty("Accept", "application/json")
+            if (body != null) {
+                val bytes = body.toByteArray(Charsets.UTF_8)
+                require(bytes.size <= 24000)
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.setFixedLengthStreamingMode(bytes.size)
+                connection.outputStream.use { it.write(bytes) }
+            }
+            val status = connection.responseCode
+            val payload = if (status in 200..299) connection.inputStream.use { input ->
+                val output = ByteArrayOutputStream()
+                val chunk = ByteArray(8192)
+                val expires = android.os.SystemClock.elapsedRealtime() + 8000
+                while (true) {
+                    check(android.os.SystemClock.elapsedRealtime() <= expires)
+                    val count = input.read(chunk)
+                    if (count == -1) break
+                    check(output.size() + count <= 1_048_576)
+                    output.write(chunk, 0, count)
+                }
+                output.toString("UTF-8")
+            } else ""
+            return status to payload
+        } finally {
+            connection.disconnect()
+        }
+    }
 }

@@ -153,3 +153,32 @@ between preview and confirmation, restores the verified state after a
 reopen, and exchanges an encrypted message and delivery receipt. The test
 uses in-memory fixture vaults. Android screen, module, and device behavior
 still require a native build.
+
+## Email enrollment mode
+
+On a fresh test relay database, set these server-side values:
+
+- `QUIETLINE_DEVICE_A_UUID` and `QUIETLINE_DEVICE_B_UUID` for the paired IDs.
+- `QUIETLINE_DEVICE_A_EMAIL` and `QUIETLINE_DEVICE_B_EMAIL` for the two allowed destinations.
+- `QUIETLINE_OTP_SECRET` to an independent 32-byte hex secret generated with `openssl rand -hex 32`.
+- `QUIETLINE_MAIL_FROM` to the sender address used by the host mail transport.
+- Optionally set `QUIETLINE_SENDMAIL` to the host's sendmail-compatible executable. The default is `/usr/sbin/sendmail`.
+
+Start the relay behind HTTPS. On each fresh handset, enter the relay origin
+and its configured email, request a code, and verify it. The native HTTPS
+module writes the returned credential to the paired profile, and then the
+two phones complete safety-number verification. The normal manual-token
+mode is still available when no OTP secret is configured.
+
+Enrollment mode disables configured static bearer tokens. Codes expire
+after ten minutes and can be used once. The relay stores a keyed verifier,
+permits five guesses per code, and limits delivery per enrolled slot to
+one request per minute and five per 24-hour window. Each successful
+verification replaces the previous token for that slot. Use this for initial
+test enrollment. Existing Signal identity and history recovery after
+reinstallation require a separate flow.
+
+The tests inject a mail adapter and do not send email. Actual delivery
+depends on the relay host's mail configuration. Public account signup,
+account recovery, and production abuse controls remain outside this
+two-participant relay.
