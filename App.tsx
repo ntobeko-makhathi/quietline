@@ -58,6 +58,8 @@ function Quietline() {
   const [directory, setDirectory] = useState<ReturnType<typeof createPrekeyDirectory>>();
   const [ownBundle, setOwnBundle] = useState<PublicBundle>();
   const [peerBundle, setPeerBundle] = useState<PublicBundle>();
+  const [safetyNumber, setSafetyNumber] = useState('');
+  const [peerVerified, setPeerVerified] = useState(false);
   const [draft, setDraft] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [busy, setBusy] = useState(false);
@@ -92,10 +94,10 @@ function Quietline() {
       relay.trim(), deviceToken, local.trim(), peer.trim(), slot, receipt,
     );
     setToken('');
-    applyProfile(profile, await native.messages());
+    applyProfile(profile, await native.messages(), await native.peerVerified());
   }
 
-  function applyProfile(profile: RelayProfile, history: ChatMessage[]) {
+  function applyProfile(profile: RelayProfile, history: ChatMessage[], verified: boolean) {
     setRelay(profile.origin);
     setLocal(profile.local);
     setPeer(profile.peer);
@@ -103,7 +105,8 @@ function Quietline() {
     setReceipt(profile.readReceipts);
     setClient(connectQuietline(native, profile.origin, nativeRequest));
     setDirectory(createPrekeyDirectory(profile.origin, nativeRequest));
-    setSetup(!profile.chatOpened);
+    setPeerVerified(verified);
+    setSetup(!profile.chatOpened || !verified);
     setMessages(history);
   }
 
@@ -116,7 +119,8 @@ function Quietline() {
         if (!profile || !mounted) return;
         await native.configure(profile.local, profile.peer, profile.slot, profile.readReceipts);
         const history = await native.messages();
-        if (mounted) applyProfile(profile, history);
+        const verified = await native.peerVerified();
+        if (mounted) applyProfile(profile, history, verified);
       } catch {
         if (mounted) setNotice('Quietline could not restore the saved pairing on this device.');
       } finally {
@@ -160,7 +164,7 @@ function Quietline() {
       setup ? <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Text style={styles.heading}>Connect two test devices</Text>
         {client && directory ? <>
-          <Text style={styles.body}>On a new pair, publish from the receiving phone. On the sending phone, fetch the peer key and compare it through a trusted channel before accepting it.</Text>
+          <Text style={styles.body}>On both phones, publish your public key and fetch the peer key. Compare the safety number in person or through a trusted channel. Slot A sends the first message.</Text>
           <Action label={ownBundle ? "Retry publishing my key" : "Publish my public key"} disabled={busy}
             onPress={() => void perform(async () => {
               const bundle = ownBundle ?? await native.createPublicBundle() as PublicBundle;
@@ -168,20 +172,26 @@ function Quietline() {
               await directory.publish(local.trim().toLowerCase(), bundle);
               setNotice('Public key published.');
             })}/>
-          {!!ownBundle && <Text selectable style={styles.bundle}>My identity key: {ownBundle.identity}</Text>}
+
           <Action label="Fetch peer key" disabled={busy} onPress={() => void perform(async () => {
             setPeerBundle(undefined);
-            setPeerBundle(await directory.lookup(peer.trim().toLowerCase()));
+            setSafetyNumber('');
+            const bundle = await directory.lookup(peer.trim().toLowerCase());
+            const number = await native.safetyNumber(bundle.identity);
+            setPeerBundle(bundle);
+            setSafetyNumber(number);
           })}/>
-          {!!peerBundle && <>
-            <Text selectable style={styles.bundle}>Peer identity key: {peerBundle.identity}</Text>
-            <Action label="Accept verified peer key" disabled={busy} onPress={() => void perform(async () => {
-              await native.establish(peerBundle);
+          {!!peerBundle && !!safetyNumber && <>
+            <Text style={styles.label}>Compare this safety number on both phones</Text>
+            <Text selectable style={styles.bundle}>{safetyNumber.match(/.{1,5}/g)?.join(' ')}</Text>
+            <Action label="Safety numbers match" disabled={busy} onPress={() => void perform(async () => {
+              await native.confirmPeer(peerBundle, safetyNumber);
+              setPeerVerified(true);
               setPeerBundle(undefined);
-              setNotice('Peer key accepted.');
+              setNotice('Peer identity verified.');
             })}/>
           </>}
-          <Action label="Open chat" disabled={busy} onPress={() => void perform(async () => {await https.markChatOpened(); setSetup(false);})}/>
+          <Action label="Open chat" disabled={busy || !peerVerified} onPress={() => void perform(async () => {await https.markChatOpened(); setSetup(false);})}/>
         </> : <>
           <Field label="HTTPS relay URL" value={relay} setValue={setRelay}/>
           <Field label="This device UUID" value={local} setValue={setLocal}/>

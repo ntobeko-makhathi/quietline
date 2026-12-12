@@ -27,10 +27,10 @@ terms and configure proper release signing before distributing.
    After setup the native app stores the token and pairing settings in a
    Keystore-protected, backup-excluded file. The relay URL must be a root
    HTTPS origin. The saved chat reopens after an app restart.
-3. On the receiving handset, select **Publish my public key**. On the
-   sending handset, select **Fetch peer key**. Compare the identity key
-   against the receiving handset through a trusted channel before selecting
-   **Accept verified peer key**. Open chat on both.
+3. On both handsets, select **Publish my public key**, then **Fetch peer
+   key**. Compare the 60 digits in person or over a trusted channel. Select
+   **Safety numbers match** on both handsets, then open chat. Slot A sends
+   the first message and Slot B can reply after receiving it.
 4. Take the receiving handset offline. Send sample text, reopen both apps,
    and reconnect the receiver. Leave both chats in the foreground to
    see delivery sync automatically, or use **Sync** to check immediately.
@@ -137,3 +137,19 @@ Native. The token stays in the native module. Redirect following is disabled.
 The JVM origin test verifies that an alternate host, port, scheme, embedded
 credentials, and unapproved paths are rejected. Native persistence still
 requires Android-device verification.
+
+## Mutual safety numbers
+
+The Android bridge requires local confirmation before sending or
+processing chat envelopes. The number is derived with libsignal from the
+two endpoint UUIDs and their identity keys. Reversing the participants
+produces the same display number. The endpoint commits the peer pin and
+verification state in its encrypted snapshot. A previously pinned key
+cannot be replaced by confirming a new number. Earlier snapshots still
+load, but their owners must perform the comparison before chat sync.
+
+The JVM test checks both displays, rejects an unverified key substituted
+between preview and confirmation, restores the verified state after a
+reopen, and exchanges an encrypted message and delivery receipt. The test
+uses in-memory fixture vaults. Android screen, module, and device behavior
+still require a native build.

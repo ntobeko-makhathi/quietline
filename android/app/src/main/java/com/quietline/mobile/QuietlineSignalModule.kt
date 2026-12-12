@@ -45,6 +45,10 @@ class QuietlineSignalModule(context: ReactApplicationContext) : ReactContextBase
     }
 
     private fun active() = checkNotNull(endpoint)
+
+    private fun verified(): QuietlineEndpoint = active().also {
+        check(it.peerVerified()) { "Compare and confirm the peer safety number first" }
+    }
     private fun ReadableMap.string(key: String): String = requireNotNull(getString(key))
     private fun ReadableMap.bytes(key: String) = Base64.decode(string(key), Base64.NO_WRAP)
     private fun b64(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.NO_WRAP)
@@ -86,26 +90,35 @@ class QuietlineSignalModule(context: ReactApplicationContext) : ReactContextBase
     }
 
     @ReactMethod
-    fun establish(bundle: ReadableMap, promise: Promise) = run(promise) {
-        active().establish(PreKeyBundle(
+    fun peerVerified(promise: Promise) = run(promise) { active().peerVerified() }
+
+    @ReactMethod
+    fun safetyNumber(identity: String, promise: Promise) = run(promise) {
+        require(identity.length <= 128)
+        active().safetyNumber(IdentityKey(Base64.decode(identity, Base64.NO_WRAP)))
+    }
+
+    @ReactMethod
+    fun confirmPeer(bundle: ReadableMap, number: String, promise: Promise) = run(promise) {
+        active().confirmPeer(PreKeyBundle(
             bundle.getInt("registrationId"), bundle.getInt("deviceId"),
             bundle.getInt("preKeyId"), ECPublicKey(bundle.bytes("preKey")),
             bundle.getInt("signedPreKeyId"), ECPublicKey(bundle.bytes("signedPreKey")),
             bundle.bytes("signature"), IdentityKey(bundle.bytes("identity")),
             bundle.getInt("kyberId"), KEMPublicKey(bundle.bytes("kyberKey")), bundle.bytes("kyberSignature"),
-        ))
+        ), number, peerSlot == 2)
         null
     }
 
     @ReactMethod
     fun encryptAndQueueText(text: String, promise: Promise) = run(promise) {
-        active().queueText(text)
+        verified().queueText(text)
         null
     }
 
     @ReactMethod
     fun nextOutbound(promise: Promise) = run(promise) {
-        active().pending()?.let { pending ->
+        verified().pending()?.let { pending ->
             Arguments.createMap().apply {
                 putString("clientId", pending.id().toString())
                 putString("protocol", pending.envelope().protocol())
@@ -117,17 +130,17 @@ class QuietlineSignalModule(context: ReactApplicationContext) : ReactContextBase
     @ReactMethod
     fun markAccepted(id: String, seq: String, promise: Promise) = run(promise) {
         require(seq.toLong() > 0)
-        active().accepted(UUID.fromString(id))
+        verified().accepted(UUID.fromString(id))
         null
     }
 
     @ReactMethod
-    fun inboxCursor(promise: Promise) = run(promise) { active().cursor().toString() }
+    fun inboxCursor(promise: Promise) = run(promise) { verified().cursor().toString() }
 
     @ReactMethod
     fun applyInbound(envelope: ReadableMap, promise: Promise) = run(promise) {
         require(envelope.getInt("sender") == peerSlot)
-        active().applyChatEvent(envelope.string("seq").toLong(), QuietlineEndpoint.Pending(
+        verified().applyChatEvent(envelope.string("seq").toLong(), QuietlineEndpoint.Pending(
             UUID.fromString(envelope.string("clientId")),
             QuietlineSignal.Ciphertext(envelope.string("protocol"), envelope.string("ciphertext")),
         ))
@@ -136,7 +149,7 @@ class QuietlineSignalModule(context: ReactApplicationContext) : ReactContextBase
 
     @ReactMethod
     fun queueReadReceipt(id: String, promise: Promise) = run(promise) {
-        if (readReceipts) active().queueReadReceipt(UUID.fromString(id))
+        if (readReceipts) verified().queueReadReceipt(UUID.fromString(id))
         null
     }
 

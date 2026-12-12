@@ -2,11 +2,14 @@ package com.quietline.mobile;
 
 import java.io.*;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.UUID;
 import java.util.ArrayList;
 import java.util.List;
 import org.signal.libsignal.protocol.IdentityKeyPair;
+import org.signal.libsignal.protocol.IdentityKey;
+import org.signal.libsignal.protocol.fingerprint.NumericFingerprintGenerator;
 import org.signal.libsignal.protocol.SignalProtocolAddress;
 import org.signal.libsignal.protocol.state.PreKeyBundle;
 
@@ -25,7 +28,7 @@ public final class QuietlineEndpoint {
     }
 
     public record ChatMessage(UUID id, boolean outgoing, String text, String status) {}
-    private static final int VERSION = 2;
+    private static final int VERSION = 3;
     private static final int OUTBOX_LIMIT = 64;
     private static final int CHAT_LIMIT = 128;
     private final Vault vault;
@@ -36,6 +39,7 @@ public final class QuietlineEndpoint {
         QuietlineProtocolStore store;
         int nextPreKey = 1;
         long cursor;
+        boolean verified;
         final List<Pending> pending = new ArrayList<>();
         final List<ChatMessage> chat = new ArrayList<>();
         Received received;
@@ -58,12 +62,13 @@ public final class QuietlineEndpoint {
         if (stored.length > 8_388_608) throw new IOException("Endpoint snapshot too large");
         try (var in = new DataInputStream(new ByteArrayInputStream(stored))) {
             int version = in.readInt();
-            if ((version != 1 && version != VERSION) || !in.readUTF().equals(local.toString())
+            if ((version < 1 || version > VERSION) || !in.readUTF().equals(local.toString())
                     || !in.readUTF().equals(peer.toString())) {
                 throw new IOException("Endpoint snapshot does not belong to this pair");
             }
             state.nextPreKey = in.readInt();
             state.cursor = in.readLong();
+            state.verified = version >= 3 && in.readBoolean();
             int queued = version == 1 ? (in.readBoolean() ? 1 : 0) : in.readInt();
             if (queued < 0 || queued > OUTBOX_LIMIT) throw new IOException("Invalid outbox count");
             for (int i = 0; i < queued; i++) {
@@ -73,7 +78,7 @@ public final class QuietlineEndpoint {
             if (in.readBoolean()) {
                 state.received = new Received(UUID.fromString(in.readUTF()), QuietlineProtocolStore.blob(in));
             }
-            if (version == VERSION) {
+            if (version >= 2) {
                 int count = in.readInt();
                 if (count < 0 || count > CHAT_LIMIT) throw new IOException("Invalid chat count");
                 for (int i = 0; i < count; i++) {
@@ -95,6 +100,7 @@ public final class QuietlineEndpoint {
             out.writeUTF(peer.toString());
             out.writeInt(state.nextPreKey);
             out.writeLong(state.cursor);
+            out.writeBoolean(state.verified);
             out.writeInt(state.pending.size());
             for (Pending pending : state.pending) {
                 out.writeUTF(pending.id().toString());
@@ -126,6 +132,44 @@ public final class QuietlineEndpoint {
         var bundle = new QuietlineSignal(state.store, local).createPublicBundle(id);
         commit(state);
         return bundle;
+    }
+
+    public synchronized boolean peerVerified() throws Exception {
+        return load().verified;
+    }
+
+    private String fingerprint(State state, IdentityKey remote) {
+        return new NumericFingerprintGenerator(5200).createFor(1,
+                local.getName().getBytes(StandardCharsets.UTF_8), state.store.getIdentityKeyPair().getPublicKey(),
+                peer.getName().getBytes(StandardCharsets.UTF_8), remote)
+                .getDisplayableFingerprint().getDisplayText();
+    }
+
+    public synchronized String safetyNumber(IdentityKey remote) throws Exception {
+        var state = load();
+        String number = fingerprint(state, remote);
+        // Persist the generated local identity even if no bundle was published yet.
+        commit(state);
+        return number;
+    }
+
+    public synchronized void confirmPeer(PreKeyBundle bundle, String expectedNumber, boolean initiate) throws Exception {
+        if (bundle.getDeviceId() != peer.getDeviceId()) {
+            throw new IllegalArgumentException("Peer bundle device mismatch");
+        }
+        var state = load();
+        var remote = bundle.getIdentityKey();
+        var known = state.store.getIdentity(peer);
+        if (known != null && !known.equals(remote)) throw new IllegalStateException("Peer identity changed");
+        if (!fingerprint(state, remote).equals(expectedNumber)) {
+            throw new IllegalArgumentException("Safety number does not match the bundle");
+        }
+        state.store.saveIdentity(peer, remote);
+        if (initiate && !state.store.containsSession(peer)) {
+            new QuietlineSignal(state.store, local).establish(peer, bundle);
+        }
+        state.verified = true;
+        commit(state);
     }
 
     public synchronized void establish(PreKeyBundle bundle) throws Exception {
