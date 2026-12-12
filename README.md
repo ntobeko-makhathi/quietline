@@ -210,3 +210,25 @@ vault. The phone starts another sync once renewal succeeds.
 If the verification response is lost after rotation, request another code
 after the configured cooldown. This flow assumes the same installed app
 and retained vault. It does not recover message history from a lost phone.
+
+## PostgreSQL direct-delivery module
+
+`relay/postgres/` contains the schema, transaction-backed delivery store,
+and a node-postgres pool adapter for direct conversations. It reserves
+sequences under a per-conversation lock, stores ciphertext and its retry
+receipt in one transaction, and authorizes mailbox reads and acknowledgements
+by authenticated device UUID. Sender retry metadata survives ciphertext
+cleanup. This module currently supports two fixed members per conversation.
+
+Run `npm ci --prefix relay/postgres` and `npm test --prefix relay/postgres`.
+The tests run SQL against embedded PostgreSQL (PGlite) and check ordering,
+multi-page offline replay, membership isolation, retry receipts after
+reopening, and rollback on routing failure. They do not test TCP pool
+behavior or concurrent connections to a separate PostgreSQL server.
+
+The Android debug app still uses the SQLite relay. Wiring the PostgreSQL
+store into authenticated HTTP routes, migrating existing relay data, and
+testing concurrent app servers against a live PostgreSQL instance are
+separate milestones. Apply the SQL schema as a migration before serving
+requests, then use a restricted runtime database role. Only a trusted
+provisioning path should call `createConversation`.
